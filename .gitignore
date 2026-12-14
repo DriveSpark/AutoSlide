@@ -1,0 +1,22 @@
+# 签名材料（绝不提交）
+AutoSlideApp/keystore.properties
+AutoSlideApp/jks/
+*.jks
+*.keystore
+
+# 本地环境
+AutoSlideApp/local.properties
+AutoSlideApp/.gradle/
+AutoSlideApp/.kotlin/
+AutoSlideApp/build/
+AutoSlideApp/app/build/
+AutoSlideApp/build-log-*.txt
+.idea/
+*.iml
+
+# 构建产物（APK 体积很大，不进版本库；需要发版时再单独上传 Release）
+dist/
+*.apk
+
+# 本地工作笔记（个人记忆目录，非项目源码）
+.workbuddy/

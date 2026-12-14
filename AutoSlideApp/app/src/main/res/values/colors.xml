@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1565C0</color>
+    <color name="brand">#1565C0</color>
+    <color name="brand_dark">#0D47A1</color>
+    <color name="panel_bg">#F21C1C22</color>
+    <color name="panel_btn_bg">#E6FFFFFF</color>
+    <color name="panel_btn_icon">#1C1C22</color>
+    <color name="panel_accent">#FF5252</color>
+    <color name="panel_accent_icon">#FFFFFF</color>
+    <color name="ball_bg">#CC1565C0</color>
+    <color name="state_ok">#2E7D32</color>
+    <color name="state_bad">#E53935</color>
+    <color name="state_warn">#EF6C00</color>
+</resources>

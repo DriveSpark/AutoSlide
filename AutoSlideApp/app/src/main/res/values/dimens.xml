@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="floating_button_size">46dp</dimen>
+    <dimen name="floating_button_small_size">30dp</dimen>
+    <dimen name="ball_size">46dp</dimen>
+    <dimen name="card_margin">10dp</dimen>
+    <dimen name="screen_padding">14dp</dimen>
+</resources>

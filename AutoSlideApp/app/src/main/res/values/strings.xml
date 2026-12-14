@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">自动滑屏助手</string>
+    <string name="accessibility_service_description">自动滑屏助手需要无障碍服务权限来执行屏幕滑动、点击与截图识别</string>
+
+    <!-- 权限 -->
+    <string name="perm_card_title">必要权限</string>
+    <string name="perm_a11y">无障碍服务</string>
+    <string name="perm_a11y_desc">全部功能的地基：滑动手势、点击、截图识别</string>
+    <string name="perm_overlay">悬浮窗</string>
+    <string name="perm_overlay_desc">悬浮球控制面板、录制提示与回放反馈</string>
+    <string name="perm_notification">常驻通知</string>
+    <string name="perm_notification_desc">显示运行状态，被系统清理后便于恢复</string>
+    <string name="perm_battery">忽略电池优化</string>
+    <string name="perm_battery_desc">降低被系统后台清理的概率</string>
+    <string name="perm_granted">已开启</string>
+    <string name="perm_denied">未开启</string>
+    <string name="go_to_open">去开启</string>
+    <string name="overlay_permission_required">需要开启悬浮窗权限</string>
+    <string name="status_a11y_running">无障碍正在运行</string>
+    <string name="status_a11y_disabled">无障碍已关闭</string>
+    <string name="status_a11y_no_permission">无障碍未授权</string>
+    <string name="status_a11y_broken">无障碍发生故障</string>
+    <string name="status_channel_name">常驻服务</string>
+    <string name="status_channel_desc">显示应用的运行状态</string>
+    <string name="status_service_switch">常驻通知开关</string>
+    <string name="status_idle_stopped">已停止（不会自动滑动）</string>
+
+    <!-- 运行控制 -->
+    <string name="run_card_title">运行控制</string>
+    <string name="run_state_stopped">已停止 · 不会自动滑动</string>
+    <string name="btn_run_start">开始</string>
+    <string name="btn_run_stop">停止</string>
+    <string name="run_tip_ad_end">「广告后」模式：点开始后不会立刻滑动，只有广告播完才自动滑一次；纯内容时保持不动。</string>
+    <string name="run_tip_normal">点开始后按当前模式持续工作；随时可以点停止。</string>
+    <string name="run_need_a11y">请先开启无障碍服务</string>
+    <string name="run_started">已开始运行</string>
+    <string name="run_stopped">已停止</string>
+    <string name="run_last_signal_format">最近一次广告识别：%1$s</string>
+    <string name="run_never_signal">最近一次广告识别：（还没有识别到广告）</string>
+
+    <!-- 滑动设置 -->
+    <string name="slide_settings_title">滑动设置</string>
+    <string name="mode_keyword">关键词检测</string>
+    <string name="mode_none">不停顿</string>
+    <string name="mode_fixed">固定时间</string>
+    <string name="mode_random">随机时间</string>
+    <string name="mode_ad_end">广告结束后滑动</string>
+    <string name="mode_keyword_desc">不按时间翻页：每隔一段时间截屏做文字识别，识别到你设定的关键词才滑一次</string>
+    <string name="mode_none_desc">连续滑动，两次之间只有极短间隔（80 毫秒）</string>
+    <string name="mode_fixed_desc">每滑一次后固定停顿 N 秒</string>
+    <string name="mode_random_desc">每滑一次后停顿一个随机秒数，模拟真人节奏</string>
+    <string name="mode_ad_end_desc">平时不滑动：检测到广告标记（广告/跳过/右上角倒计时等）就一直等待，广告播放结束、标记消失后再自动滑一次</string>
+    <string name="speed_label">滑动速度</string>
+    <string name="speed_slow">慢</string>
+    <string name="speed_fast">快</string>
+    <string name="speed_capped">%1$d（按 %2$d 执行）</string>
+    <string name="speed_capped_hint">「广告后滑动」和「关键词」两种模式要求每次手势只翻一页：速度超过 %1$d 后仍按最慢的手势时长执行，避免系统按惯性连翻两页。</string>
+    <string name="pause_time_label">停顿时间（秒）点击数字可修改：</string>
+    <string name="random_pause_range_label">停顿时间范围（秒）：</string>
+    <string name="pause_time_range_format">%1$d - %2$d</string>
+    <string name="custom_pause_time">自定义停顿时间（秒）</string>
+    <string name="autoplay_switch">开启自动连播（抖音 / 快手）</string>
+    <string name="autoplay_desc">检测到你切到抖音 / 快手时，自动帮你打开「自动连播 / 自动上滑」开关，无需滑动也连续播放</string>
+
+    <!-- 关键词检测 -->
+    <string name="keyword_card_title">关键词检测</string>
+    <string name="keyword_desc">识别到屏幕出现以下文字时执行一次滑动，解决看剧中途需要频繁手动翻页。多个关键词用逗号分隔：中文「，」、英文「,」、顿号「、」都可以，混用也没问题。</string>
+    <string name="keyword_hint">关键词（多个用逗号分隔，中英文逗号均可）</string>
+    <string name="keyword_interval">检测间隔（秒）</string>
+    <string name="keyword_cooldown">触发后冷却（秒）</string>
+    <string name="keyword_max_triggers">同一画面最多触发次数</string>
+    <string name="keyword_ignore_case">忽略大小写</string>
+    <string name="keyword_more">更多参数</string>
+    <string name="keyword_ocr_failed">OCR 识别失败，请检查是否已安装 OCR 模型</string>
+    <string name="keyword_need_screenshot">关键词检测需要 Android 11 及以上版本的无障碍截图能力</string>
+
+    <!-- 自动点击 -->
+    <string name="autotap_card_title">自动点击（跳过广告）</string>
+    <string name="autotap_desc">持续留意屏幕上有没有你设定的文字（比如「跳过」），发现就直接点它。多个词用逗号分隔（中文「，」或英文「,」均可）。优先在无障碍节点树里找（零截图开销），找不到才退回截图 + OCR 定位。</string>
+    <string name="skip_hint">关键词（多个用逗号分隔，中英文逗号均可）</string>
+
+    <!-- 悬浮窗 -->
+    <string name="show_floating_window">显示悬浮窗</string>
+    <string name="close_floating_window">关闭悬浮窗</string>
+    <string name="back_to_desktop">回到桌面</string>
+    <string name="toast_floating_closed">悬浮球已关闭</string>
+    <string name="toast_floating_shown">悬浮球已显示，点方向箭头开始滑动</string>
+    <string name="overlay_permission_switch">悬浮窗权限开关</string>
+    <string name="desc_slide_up">向上滑动</string>
+    <string name="desc_slide_down">向下滑动</string>
+    <string name="desc_slide_left">向左滑动</string>
+    <string name="desc_slide_right">向右滑动</string>
+    <string name="desc_settings">设置</string>
+    <string name="desc_close">关闭悬浮球</string>
+    <string name="desc_collapse">收起悬浮窗</string>
+    <string name="desc_expand">展开</string>
+    <string name="desc_pause_all">暂停所有自动功能</string>
+    <string name="desc_resume_all">恢复所有自动功能</string>
+    <string name="desc_play">回放动作宏</string>
+    <string name="desc_record">录制动作宏</string>
+    <string name="automation_paused">已暂停所有自动功能</string>
+    <string name="automation_resumed">已恢复自动功能</string>
+
+    <!-- 数据统计 -->
+    <string name="stats_title">数据统计</string>
+    <string name="stats_swipes">累计滑屏</string>
+    <string name="stats_keyword_matches">关键词命中</string>
+    <string name="stats_skips">跳过广告</string>
+    <string name="stats_saved_distance">节省手滑行程</string>
+    <string name="distance_unit">米</string>
+
+    <!-- 宏：录制 / 回放 -->
+    <string name="macro_list_title">动作列表</string>
+    <string name="macro_record">录制</string>
+    <string name="macro_play">回放</string>
+    <string name="macro_clear">清除</string>
+    <string name="macro_delete_title">确认清除</string>
+    <string name="macro_delete_message">确定要清除录制「%1$s」吗？</string>
+    <string name="macro_deleted">录制已清除</string>
+    <string name="macro_not_found">还没有录制记录，请先点录制按钮新建</string>
+    <string name="macro_saved">操作宏已保存</string>
+    <string name="record_empty">未录制到任何操作</string>
+    <string name="record_cancelled">已取消录制</string>
+    <string name="record_name_title">动作录制</string>
+    <string name="record_name_hint">输入录制名称</string>
+    <string name="record_name_empty">名称不能为空</string>
+    <string name="record_launch_once_label">第一步仅首轮执行（用于点击桌面图标启动 App）</string>
+    <string name="record_instruction_format">正在记录「%1$s」：直接在屏幕上点击或滑动，应用会实时响应；完成后点上面的「保存」</string>
+    <string name="macro_loop_title">回放设置</string>
+    <string name="macro_loop_hint">循环次数（1-99）</string>
+    <string name="macro_loop_invalid">请输入 1-99 之间的次数</string>
+    <string name="macro_loop_remaining">剩余循环 %1$d</string>
+    <string name="playback_finished">回放完毕</string>
+    <string name="playback_paused_abort">已暂停所有自动化，回放中止</string>
+    <string name="step_back_title">按返回键</string>
+    <string name="tap_text_title">点击指定文字</string>
+    <string name="tap_text_hint">要点击的文字（如：继续、领取）</string>
+    <string name="tap_text_empty">请输入要点击的文字</string>
+    <string name="tap_text_not_found">未找到要点击的文字「%1$s」，回放已中止</string>
+    <string name="wait_for_title">等待文字</string>
+    <string name="wait_for_text_hint">要等待的文字（多个用逗号隔开，中英文逗号均可）</string>
+    <string name="wait_for_appear">等文字出现（任一命中）</string>
+    <string name="wait_for_disappear">等文字消失（全部消失）</string>
+    <string name="wait_for_continue_on_timeout">超时继续执行下一动作</string>
+    <string name="wait_for_empty">请输入等待文字</string>
+    <string name="macro_export">导出配置</string>
+    <string name="macro_import">导入配置</string>
+    <string name="macro_export_title">导出 slide_settings.xml</string>
+    <string name="macro_import_success">导入成功，配置已生效</string>
+    <string name="macro_import_failed">导入失败，请确认选择的是 slide_settings.xml</string>
+    <string name="macro_export_failed">导出失败</string>
+    <string name="record_extra_steps">插入步骤</string>
+
+    <!-- 其他 -->
+    <string name="tile_label">自动滑动</string>
+    <string name="tile_permission_toast">请先授予无障碍和悬浮窗权限</string>
+    <string name="mine_tutorial">使用教程</string>
+    <string name="keep_alive_hint_title">如何保活</string>
+    <string name="keep_alive_hint_message">开启「无障碍服务权限」和「常驻通知」开关即可扛住一键清理和重启。\n\n若仍被系统清理，可再做两项加固：\n1. 点下方「忽略电池优化」，在系统弹窗里选「允许」\n2. 在最近任务界面下拉本应用的卡片，给它加上锁\n\n另外建议在系统设置里开启本应用的「自启动」。</string>
+    <string name="keep_alive_ignore_battery">忽略电池优化</string>
+    <string name="mine_version_format">v%s</string>
+    <string name="confirm">确定</string>
+    <string name="cancel">取消</string>
+    <string name="settings_title">自动滑屏助手</string>
+
+    <!-- 新增补充 -->
+    <string name="mode_short_keyword">关键词</string>
+    <string name="mode_short_none">不停顿</string>
+    <string name="mode_short_fixed">固定时间</string>
+    <string name="mode_short_random">随机时间</string>
+    <string name="mode_short_ad_end">广告后</string>
+    <string name="mode_ad_end_start_toast">广告后模式：没有广告时不滑动，等广告播完才滑一次</string>
+    <string name="ad_markers_label">广告识别词（多个用逗号分隔，中英文逗号均可；命中即视为广告播放中）</string>
+    <string name="ad_markers_hint">例如：广告，赞助，推广，跳过广告</string>
+    <string name="ad_strict_label">严格识别（推荐）</string>
+    <string name="ad_strict_desc">只把「跳过 / 关闭广告 / 广告剩余 / 右上角倒计时」当作广告；正文里出现「广告 / 赞助 / 推广」不会触发滑动。关掉后这些词也会被当作广告。</string>
+    <string name="stats_reset">清零</string>
+    <string name="panel_title_mode">自动滑屏 · %1$s</string>
+    <string name="playback_step">第 %1$d/%2$d 步</string>
+    <string name="wait_for_timeout">等待「%1$s」超时，回放已中止</string>
+    <string name="record_save">保存</string>
+    <string name="record_step_count">已记录 %1$d 个动作</string>
+    <string name="desc_stop_play">停止回放</string>
+    <string name="macro_steps_format">%1$d 步</string>
+    <string name="macro_export_done">已导出到所选文件</string>
+    <string name="macro_import_confirm">导入会覆盖当前全部设置与录制，确定继续？</string>
+    <string name="about_terms_title">使用前请阅读</string>
+    <string name="about_terms_message">本应用通过无障碍服务执行滑动、点击与截图文字识别，仅用于减少重复的手工翻页操作。\n\n请自行确认在目标应用中的使用是否符合其用户协议；请勿用于刷量、抢购等违规场景。\n\n识别与自动化全部在手机本地完成，不联网、不上传任何屏幕内容。</string>
+    <string name="about_terms_agree">同意并继续</string>
+    <string name="about_terms_exit">退出</string>
+
+    <!-- 文案拼装 -->
+    <string name="seconds_value">%1$d 秒</string>
+    <string name="seconds_range_value">%1$d - %2$d 秒</string>
+    <string name="label_with_seconds">%1$s：%2$d 秒</string>
+    <string name="label_with_times">%1$s：%2$d 次</string>
+    <string name="distance_cm_format">%1$d 厘米</string>
+    <string name="macro_row_format">%1$s（%2$d 步）</string>
+    <string name="macro_insert_step">插入步骤</string>
+    <string name="macro_insert_at_top">插入到最前面</string>
+    <string name="macro_insert_after">插入到第 %1$d 条之后（%2$s）</string>
+    <string name="macro_insert_position">选择插入位置</string>
+    <string name="macro_step_type">步骤类型</string>
+    <string name="macro_step_inserted">步骤已插入</string>
+    <string name="record_countdown">%1$d 秒后开始录制，请先切到要操作的应用</string>
+    <string name="step_tap">点击</string>
+    <string name="step_long_press">长按</string>
+    <string name="step_swipe">滑动</string>
+    <string name="step_back">返回键</string>
+    <string name="step_wait_for">等待文字「%1$s」</string>
+    <string name="step_find_and_tap">点击文字「%1$s」</string>
+    <string name="tutorial_title">使用教程</string>
+    <string name="status_stop">停止</string>
+
+    <!-- OCR 模型自检 -->
+    <string name="ocr_status_checking">OCR 模型：检测中…</string>
+    <string name="ocr_status_ok">OCR 模型：可用（中文模型已内置在 APK 内）</string>
+    <string name="ocr_status_fail">OCR 模型：不可用（%1$s）</string>
+    <string name="ocr_selftest">OCR 自检</string>
+    <string name="got_it">知道了</string>
+    <string name="notif_permission_denied">通知权限被拒绝：保活服务仍在运行，但状态栏不会显示常驻通知</string>
+    <string name="ocr_selftest_title">OCR 模型自检</string>
+    <string name="ocr_selftest_ok">模型工作正常。下面是从一张测试图片里识别出的文字：\n\n%1$s</string>
+    <string name="ocr_selftest_fail">自检失败：%1$s\n\n可尝试：重新安装应用；确认手机剩余存储空间充足；若系统为精简 ROM，确认未被裁剪 OpenCV/Neon 相关库。</string>
+    <string name="ocr_model_note">模型随 APK 一起安装（约 25 MB），不联网、没有下载页，所以界面里看不到"模型文件"。点右侧「OCR 自检」可以让它在内存里认一张图，验证是否可用。</string>
+
+    <!-- 彻底退出 -->
+    <string name="status_exit">退出</string>
+    <string name="exit_app">退出应用（彻底关闭，释放内存）</string>
+    <string name="exit_app_desc">关闭无障碍服务并结束进程；只想停滑动请用上面的「停止」</string>
+    <string name="exit_app_confirm_title">彻底退出应用？</string>
+    <string name="exit_app_confirm_message">退出后依次执行：停止滑动 → 移除悬浮球 → 关闭常驻通知 → 关闭无障碍服务 → 结束进程。\n\n进程结束后不再占用内存（也不会开机自启）。代价是无障碍开关会变成关闭状态，下次使用需要在设置里重新打开；若你曾用 ADB 授权过，回到本应用时会自动恢复。\n\n只想停止滑动、保留悬浮球和常驻通知，请点「取消」并用首页的「停止」。</string>
+    <string name="exit_app_confirm_ok">退出</string>
+    <string name="exit_app_progress">正在退出…</string>
+    <string name="exit_a11y_restored">已自动恢复无障碍服务</string>
+    <string name="exit_a11y_need_manual">上次为彻底退出已关闭无障碍服务，请重新开启后再使用</string>
+</resources>

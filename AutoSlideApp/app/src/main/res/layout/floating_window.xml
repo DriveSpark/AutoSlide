@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content">
+
+    <!-- 展开态：控制面板 -->
+    <LinearLayout
+        android:id="@+id/panel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="6dp">
+
+        <!-- 拖动手柄（按住这里可以拖动悬浮窗） -->
+        <LinearLayout
+            android:id="@+id/drag_handle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="2dp">
+
+            <TextView
+                android:id="@+id/panel_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/app_name"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/btn_collapse"
+                style="@style/FloatingButton.Small"
+                android:contentDescription="@string/desc_collapse"
+                android:text="↘"
+                android:textColor="#FFFFFF" />
+
+            <TextView
+                android:id="@+id/btn_close"
+                style="@style/FloatingButton.Small"
+                android:contentDescription="@string/desc_close"
+                android:text="✕"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+
+        <!-- 运行状态 + 开始/停止：随时知道现在有没有在跑 -->
+        <TextView
+            android:id="@+id/tv_panel_state"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:maxLines="2"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:text="@string/run_state_stopped"
+            android:textColor="#DDFFFFFF"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/btn_run_toggle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="3dp"
+            android:layout_marginTop="1dp"
+            android:layout_marginEnd="3dp"
+            android:layout_marginBottom="2dp"
+            android:background="@drawable/bg_floating_button_accent"
+            android:gravity="center"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="@string/btn_run_start"
+            android:textColor="@color/panel_accent_icon"
+            android:textSize="14sp" />
+
+        <!-- 方向键：↑ 上滑  ↓ 下滑  ← 左滑  → 右滑 -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btn_up"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_slide_up"
+                android:text="↑" />
+
+            <TextView
+                android:id="@+id/btn_down"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_slide_down"
+                android:text="↓" />
+
+            <TextView
+                android:id="@+id/btn_left"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_slide_left"
+                android:text="←" />
+
+            <TextView
+                android:id="@+id/btn_right"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_slide_right"
+                android:text="→" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btn_settings"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_settings"
+                android:text="⚙" />
+
+            <TextView
+                android:id="@+id/btn_record"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_record"
+                android:text="●" />
+
+            <TextView
+                android:id="@+id/btn_play"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_play"
+                android:text="⟳" />
+
+            <TextView
+                android:id="@+id/btn_pause"
+                style="@style/FloatingButton.Accent"
+                android:contentDescription="@string/desc_pause_all"
+                android:text="❚❚" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 收起态：小球（单击展开，双击停止滑动并展开） -->
+    <TextView
+        android:id="@+id/ball"
+        android:layout_width="@dimen/ball_size"
+        android:layout_height="@dimen/ball_size"
+        android:background="@drawable/bg_ball"
+        android:contentDescription="@string/desc_expand"
+        android:gravity="center"
+        android:text="滑"
+        android:textColor="#FFFFFF"
+        android:textSize="17sp"
+        android:visibility="gone" />
+</FrameLayout>
