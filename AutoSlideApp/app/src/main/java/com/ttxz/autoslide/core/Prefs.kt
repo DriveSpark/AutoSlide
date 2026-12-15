@@ -43,6 +43,10 @@ object Prefs {
     /** 老版本升级到「广告后」模式的一次性迁移标记 */
     const val K_AD_END_MIGRATED = "adEndMigrated"
 
+    // ---- 应用范围（只在选中的应用里生效）----
+    const val K_APP_FILTER_ENABLED = "appFilterEnabled"
+    const val K_APP_WHITELIST = "appWhitelist"
+
     // ---- 悬浮窗 / 其他 ----
     const val K_FLOATING_DESIRED = "floatingDesired"
     const val K_FLOATING_X = "floating_x"
@@ -164,6 +168,25 @@ object Prefs {
 
     fun autoTapEnabled(ctx: Context): Boolean = sp(ctx).getBoolean(K_AUTO_TAP, true)
 
+    /** 是否开启「仅在选中的应用内生效」 */
+    fun appFilterEnabled(ctx: Context): Boolean = sp(ctx).getBoolean(K_APP_FILTER_ENABLED, false)
+
+    fun appWhitelistRaw(ctx: Context): String = sp(ctx).getString(K_APP_WHITELIST, "") ?: ""
+
+    /** 允许生效的应用包名集合（用英文逗号存储，兼容导出/导入备份） */
+    fun appWhitelist(ctx: Context): Set<String> =
+        appWhitelistRaw(ctx).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    /**
+     * 未开启过滤时一律允许；开启后只有白名单里的包名才允许操作。
+     * 开启过滤但列表为空 → 什么都不操作（而不是退回全局生效）。
+     */
+    fun isAppAllowed(ctx: Context, pkg: String?): Boolean {
+        if (!appFilterEnabled(ctx)) return true
+        if (pkg.isNullOrEmpty()) return false
+        return appWhitelist(ctx).contains(pkg)
+    }
+
     fun floatingDesired(ctx: Context): Boolean = sp(ctx).getBoolean(K_FLOATING_DESIRED, false)
 
     /** 悬浮窗坐标；-1 表示还没拖过，用默认位置 */
@@ -243,6 +266,15 @@ object Prefs {
     fun setAdStrict(ctx: Context, on: Boolean) = update(ctx) { putBoolean(K_AD_STRICT, on) }
 
     fun setAutoTap(ctx: Context, on: Boolean) = update(ctx) { putBoolean(K_AUTO_TAP, on) }
+
+    fun setAppFilterEnabled(ctx: Context, on: Boolean) = update(ctx) { putBoolean(K_APP_FILTER_ENABLED, on) }
+
+    fun setAppWhitelist(ctx: Context, pkgs: Collection<String>) = update(ctx) {
+        putString(
+            K_APP_WHITELIST,
+            pkgs.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString(","),
+        )
+    }
 
     fun setFloatingDesired(ctx: Context, on: Boolean) = update(ctx) { putBoolean(K_FLOATING_DESIRED, on) }
 

@@ -132,8 +132,10 @@ class SkipFinder(private val service: AccessibilityService) {
     /**
      * 只读地列出可见节点的文字/描述与归一化中心点。
      * 供"广告是否在播放"一类的状态判断使用（不做点击，不匹配跳过关键词）。
+     * @param within 只统计中心点落在该矩形（屏幕坐标）内的节点；小窗模式下传目标窗口 bounds，
+     *               避免把身后桌面/其它窗口的文字混进广告判断和页面指纹。
      */
-    fun visibleTextItems(limit: Int = 600): List<TextHit> {
+    fun visibleTextItems(limit: Int = 600, within: Rect? = null): List<TextHit> {
         val out = ArrayList<TextHit>(minOf(limit, 64))
         val w = service.screenWidthPx.toFloat().coerceAtLeast(1f)
         val h = service.screenHeightPx.toFloat().coerceAtLeast(1f)
@@ -151,12 +153,16 @@ class SkipFinder(private val service: AccessibilityService) {
                     false
                 }
                 if (visible) {
-                    for (raw in arrayOf(n.nodeText(), n.nodeDesc())) {
-                        val t = raw.trim()
-                        if (t.isEmpty() || !seen.add(t)) continue
-                        val r = n.bounds()
-                        if (r.width() > 0 && r.height() > 0) {
-                            out.add(TextHit(t, r.centerX().toFloat() / w, r.centerY().toFloat() / h))
+                    val r = n.bounds()
+                    val inTarget = r.width() > 0 && r.height() > 0 &&
+                        (within == null || within.contains(r.centerX(), r.centerY()))
+                    if (inTarget) {
+                        val cx = r.centerX().toFloat()
+                        val cy = r.centerY().toFloat()
+                        for (raw in arrayOf(n.nodeText(), n.nodeDesc())) {
+                            val t = raw.trim()
+                            if (t.isEmpty() || !seen.add(t)) continue
+                            out.add(TextHit(t, cx / w, cy / h, cx, cy))
                             if (out.size >= limit) break
                         }
                     }
@@ -176,7 +182,14 @@ class SkipFinder(private val service: AccessibilityService) {
         return out
     }
 
-    data class TextHit(val text: String, val xNorm: Float, val yNorm: Float)
+    data class TextHit(
+        val text: String,
+        val xNorm: Float,
+        val yNorm: Float,
+        /** 节点中心点的屏幕像素坐标（小窗模式按目标窗口重新归一化 / 贴底滑动定位用） */
+        val centerXPx: Float = 0f,
+        val centerYPx: Float = 0f,
+    )
 
     /** 扫描活动窗口 + 其它交互窗口 */
     fun scanAllWindows(requireVisible: Boolean): SkipScanResult {

@@ -63,6 +63,19 @@
     <string name="autoplay_switch">开启自动连播（抖音 / 快手）</string>
     <string name="autoplay_desc">检测到你切到抖音 / 快手时，自动帮你打开「自动连播 / 自动上滑」开关，无需滑动也连续播放</string>
 
+    <!-- 应用范围 -->
+    <string name="app_filter_title">应用范围</string>
+    <string name="app_filter_desc">开启后只有当前应用（小窗播放时按小窗里的应用判断）在下方勾选的列表里才滑动、自动点击；切到其它应用时自动暂停，不做任何操作。</string>
+    <string name="app_filter_summary_off">未开启：所有应用都会生效</string>
+    <string name="app_filter_summary_on_none">已开启但还没有选择应用 —— 当前不会执行任何操作，请点「选择应用」</string>
+    <string name="app_filter_summary_on_format">已开启 · 已选 %1$d 个应用：%2$s</string>
+    <string name="app_filter_pick">选择应用</string>
+    <string name="app_pick_title">选择生效应用</string>
+    <string name="app_pick_hint">常见视频 / 短剧类应用已排在前面；可输入名称或包名搜索</string>
+    <string name="app_pick_search_hint">搜索应用名称或包名</string>
+    <string name="app_pick_saved">已保存 %1$d 个应用</string>
+    <string name="app_pick_empty">没有读取到可启动的应用</string>
+
     <!-- 关键词检测 -->
     <string name="keyword_card_title">关键词检测</string>
     <string name="keyword_desc">识别到屏幕出现以下文字时执行一次滑动，解决看剧中途需要频繁手动翻页。多个关键词用逗号分隔：中文「，」、英文「,」、顿号「、」都可以，混用也没问题。</string>

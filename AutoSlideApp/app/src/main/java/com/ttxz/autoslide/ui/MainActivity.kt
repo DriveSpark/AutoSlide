@@ -1,5 +1,6 @@
 package com.ttxz.autoslide.ui
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
@@ -8,11 +9,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -26,6 +31,8 @@ import com.google.android.material.slider.RangeSlider
 import com.google.android.material.slider.Slider
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.ttxz.autoslide.R
+import com.ttxz.autoslide.core.AppCatalog
+import com.ttxz.autoslide.core.AppEntry
 import com.ttxz.autoslide.core.Backup
 import com.ttxz.autoslide.core.FeatureFlags
 import com.ttxz.autoslide.core.Macro
@@ -72,6 +79,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rangePause: RangeSlider
     private lateinit var tvRangeValue: TextView
     private lateinit var switchAutoplay: SwitchMaterial
+    private lateinit var switchAppFilter: SwitchMaterial
+    private lateinit var tvAppFilterSummary: TextView
 
     private lateinit var switchKeyword: SwitchMaterial
     private lateinit var editKeywords: EditText
@@ -141,6 +150,7 @@ class MainActivity : AppCompatActivity() {
         setupRunControl()
         setupPermissions()
         setupSlideSettings()
+        setupAppFilterCard()
         setupKeywordCard()
         setupOcrStatus()
         setupAutoTapCard()
@@ -227,6 +237,8 @@ class MainActivity : AppCompatActivity() {
         rangePause = findViewById(R.id.range_pause)
         tvRangeValue = findViewById(R.id.tv_range_value)
         switchAutoplay = findViewById(R.id.switch_autoplay)
+        switchAppFilter = findViewById(R.id.switch_app_filter)
+        tvAppFilterSummary = findViewById(R.id.tv_app_filter_summary)
 
         switchKeyword = findViewById(R.id.switch_keyword)
         editKeywords = findViewById(R.id.edit_keywords)
@@ -407,6 +419,152 @@ class MainActivity : AppCompatActivity() {
         switchAdStrict.setOnCheckedChangeListener { _, checked ->
             if (!suppress) Prefs.setAdStrict(this, checked)
         }
+    }
+
+    // ------------------------------------------------------------------ 应用范围
+
+    private fun setupAppFilterCard() {
+        switchAppFilter.setOnCheckedChangeListener { _, checked ->
+            if (suppress) return@setOnCheckedChangeListener
+            Prefs.setAppFilterEnabled(this, checked)
+            refreshAppFilterUi()
+        }
+        findViewById<View>(R.id.btn_pick_apps).setOnClickListener { showAppPickerDialog() }
+        refreshAppFilterUi()
+    }
+
+    private fun refreshAppFilterUi() {
+        val enabled = Prefs.appFilterEnabled(this)
+        val pkgs = Prefs.appWhitelist(this)
+        when {
+            !enabled -> {
+                tvAppFilterSummary.text = getString(R.string.app_filter_summary_off)
+                tvAppFilterSummary.setTextColor(0xFF333333.toInt())
+            }
+
+            pkgs.isEmpty() -> {
+                tvAppFilterSummary.text = getString(R.string.app_filter_summary_on_none)
+                tvAppFilterSummary.setTextColor(0xFFE65100.toInt())
+            }
+
+            else -> {
+                val labels = pkgs.sorted().map { AppCatalog.labelOf(this, it) }
+                val preview = if (labels.size <= 6) {
+                    labels.joinToString("、")
+                } else {
+                    labels.take(6).joinToString("、") + " 等 ${labels.size} 个"
+                }
+                tvAppFilterSummary.text = getString(R.string.app_filter_summary_on_format, pkgs.size, preview)
+                tvAppFilterSummary.setTextColor(0xFF333333.toInt())
+            }
+        }
+    }
+
+    /** 弹出应用选择列表：支持搜索，勾选后保存为生效应用白名单 */
+    private fun showAppPickerDialog() {
+        val apps = AppCatalog.loadLauncherApps(this)
+        val selected = Prefs.appWhitelist(this).toMutableSet()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpInt(16f), dpInt(8f), dpInt(16f), dpInt(4f))
+        }
+        if (apps.isEmpty()) {
+            container.addView(
+                TextView(this).apply {
+                    text = getString(R.string.app_pick_empty)
+                    textSize = 14f
+                    setPadding(0, dpInt(16f), 0, dpInt(16f))
+                },
+            )
+            AlertDialog.Builder(this)
+                .setTitle(R.string.app_pick_title)
+                .setView(container)
+                .setPositiveButton(R.string.confirm, null)
+                .show()
+            return
+        }
+
+        val editSearch = EditText(this).apply {
+            hint = getString(R.string.app_pick_search_hint)
+            inputType = InputType.TYPE_CLASS_TEXT
+            textSize = 14f
+            setSingleLine()
+        }
+        container.addView(editSearch)
+        container.addView(
+            TextView(this).apply {
+                text = getString(R.string.app_pick_hint)
+                textSize = 11f
+                setTextColor(0xFF888888.toInt())
+                setPadding(0, dpInt(4f), 0, dpInt(6f))
+            },
+        )
+
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(list) }
+        val rows = ArrayList<Pair<View, AppEntry>>(apps.size)
+        for (app in apps) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val cb = CheckBox(this).apply {
+                text = app.label
+                textSize = 14f
+                isChecked = app.pkg in selected
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) selected.add(app.pkg) else selected.remove(app.pkg)
+                }
+            }
+            row.addView(cb, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val tvPkg = TextView(this).apply {
+                text = app.pkg
+                textSize = 10f
+                setTextColor(0xFF999999.toInt())
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                gravity = Gravity.END
+            }
+            row.addView(tvPkg, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.75f))
+            list.addView(row)
+            rows.add(row to app)
+        }
+        val scrollHeight = (resources.displayMetrics.heightPixels * 0.52f).toInt()
+            .coerceAtLeast(dpInt(220f))
+        container.addView(
+            scroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, scrollHeight),
+        )
+
+        editSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString()?.trim()?.lowercase().orEmpty()
+                for ((row, app) in rows) {
+                    row.visibility = if (q.isEmpty() ||
+                        app.label.lowercase().contains(q) ||
+                        app.pkg.lowercase().contains(q)
+                    ) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
+                }
+            }
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.app_pick_title)
+            .setView(container)
+            .setPositiveButton(R.string.confirm) { _, _ ->
+                Prefs.setAppWhitelist(this, selected)
+                refreshAppFilterUi()
+                toastShort(getString(R.string.app_pick_saved, selected.size))
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+            .show()
     }
 
     private fun setupKeywordCard() {
@@ -660,6 +818,7 @@ class MainActivity : AppCompatActivity() {
             tvRangeValue.text = getString(R.string.seconds_range_value, min, max)
 
             switchAutoplay.isChecked = Prefs.autoplayEnabled(this)
+            switchAppFilter.isChecked = Prefs.appFilterEnabled(this)
 
             editKeywords.setText(Prefs.keywordsRaw(this))
             sliderInterval.value = Prefs.keywordIntervalMs(this).toInt() / 1000f
@@ -676,6 +835,7 @@ class MainActivity : AppCompatActivity() {
         }
         updateModeUi()
         updateKeywordLabels()
+        refreshAppFilterUi()
         refreshRunUi(SlideAccessibilityService.runStatus.value)
     }
 

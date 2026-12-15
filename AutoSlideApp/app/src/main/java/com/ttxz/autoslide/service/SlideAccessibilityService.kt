@@ -11,6 +11,7 @@ import android.os.Build
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.ttxz.autoslide.core.Gestures
 import com.ttxz.autoslide.core.PauseMode
 import com.ttxz.autoslide.core.Prefs
@@ -131,11 +132,24 @@ class SlideAccessibilityService : AccessibilityService() {
         const val AD_POST_SWIPE_SETTLE_MS = 1000L
 
         /**
-         * 同一段广告最多滑几次。
-         * 取 1（绝不补滑）：宁可极少数"手势被吞"时由用户手动补一下，
-         * 也不能再出现"滑过广告后把刚续播的短剧也滑上去"。
+         * 同一段广告最多尝试滑几次（含首次）。
+         * 首次滑完会核对"提示还在 / 页面文字变没变"：确认没生效才允许补滑，
+         * 最多补到 [AD_EPISODE_MAX_SWIPES] 次仍无效就放弃本段（不再一直滑）。
+         * 只要验证为"已生效"，本段就结束，绝不会再滑第二下。
          */
-        const val AD_EPISODE_MAX_SWIPES = 1
+        const val AD_EPISODE_MAX_SWIPES = 3
+
+        /** 周期性滑动模式：连续多少次"滑后页面文字没变化"就判定滑不过去并停手 */
+        const val SWIPE_STALL_LIMIT = 3
+
+        /** 周期性滑动模式的效果采样最小间隔 */
+        const val SWIPE_STALL_INTERVAL_MS = 1800L
+
+        /** 判定"页面有变化"的文字指纹相似度阈值（< 该值算有变化，与广告指纹一致） */
+        const val SWIPE_STALL_SIMILARITY = 0.95
+
+        /** 小窗 / 分屏窗口至少占屏幕这么大才作为滑动目标（过滤掉不可见的微型窗口） */
+        private const val MIN_TARGET_FRACTION = 0.18f
 
         /**
          * 「识别到之后才滑一次」的两种模式（AD_END / KEYWORD）共用的手势**最短**时长。
@@ -150,6 +164,9 @@ class SlideAccessibilityService : AccessibilityService() {
 
         /** 由 [SAFE_MIN_GESTURE_MS] 反推出的有效速度上限（仅用于界面/日志说明） */
         const val SAFE_SPEED_CAP = 70
+
+        /** 开启「仅在选中的应用内生效」后，当前目标应用不在名单里时显示的状态 */
+        const val APP_FILTER_STATUS = "运行中 · 当前应用不在生效列表，不操作"
 
         /**
          * 关键词模式滑完后，在**手势时长之外**再等页面稳定这么久才允许下一次截图。
@@ -237,6 +254,10 @@ class SlideAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastAdOcrAt = 0L
+
+    /** 应用白名单拦截日志限频，避免每 400ms 刷一条 */
+    @Volatile
+    private var lastFilterLogAt = 0L
 
     @Volatile
     private var screenOn = true
@@ -367,7 +388,7 @@ class SlideAccessibilityService : AccessibilityService() {
 
         // 切到抖音 / 快手时，尝试打开"自动连播 / 自动上滑"
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            if (pkg != null && AUTOPLAY_LABELS.containsKey(pkg)) {
+            if (pkg != null && AUTOPLAY_LABELS.containsKey(pkg) && Prefs.isAppAllowed(this, pkg)) {
                 scope.launch { maybeEnableAutoplay(pkg, cls) }
             }
         }
@@ -403,6 +424,8 @@ class SlideAccessibilityService : AccessibilityService() {
         if (macros.isPlaying || macros.isRecording) return
         // 「广告结束才滑动」模式：不点跳过，安静等广告自然播完
         if (Prefs.pauseMode(this) == PauseMode.AD_END) return
+        // 「仅在选中的应用内生效」：当前目标应用不在名单里时不点任何东西
+        if (!isForegroundAllowed()) return
         if (!autoTapChecking.compareAndSet(false, true)) return
         try {
             dismissPushDialog()
@@ -521,8 +544,20 @@ class SlideAccessibilityService : AccessibilityService() {
         AD_STRONG_WORDS.any { s.contains(it, true) }
 
     /** 命中「上滑继续看短剧」这类"广告已播完、等待继续"的提示时返回提示词 */
-    private fun adContinueHint(s: String): String? =
-        AD_CONTINUE_HINTS.firstOrNull { s.contains(it, true) }
+    private fun adContinueHint(s: String): String? {
+        // 去掉空白再比，避免 OCR 在字间插空格导致漏判
+        val compact = s.replace(" ", "").replace("\u3000", "").replace("\u00A0", "")
+        AD_CONTINUE_HINTS.firstOrNull { compact.contains(it, true) }?.let { return it }
+        // OCR 偶尔认错个别字（比如"短剧"认成"短刷"）：短语结构还在也算
+        if (compact.length <= 16 && compact.contains("上滑") &&
+            (compact.contains("继续") || compact.contains("接着")) &&
+            (compact.contains("短剧") || compact.contains("看剧") ||
+                compact.contains("观看") || compact.contains("看视频"))
+        ) {
+            return compact
+        }
+        return null
+    }
 
     /**
      * 本应用自身界面里的说明文字（例如「只把『跳过 / 关闭广告』当作广告」）不能被当成广告，
@@ -567,48 +602,65 @@ class SlideAccessibilityService : AccessibilityService() {
         return yNorm <= AD_WEAK_MAX_Y && (xNorm <= 0.32f || xNorm >= 0.68f)
     }
 
-    private fun treeAdSignal(): String? {
+    /** 探测命中的广告信号；若是「上滑继续…」提示，额外带上它的中心点（屏幕坐标） */
+    private data class AdSignal(val signal: String, val hintPoint: Pair<Float, Float>? = null)
+
+    private fun treeAdSignal(): AdSignal? {
         val markers = Prefs.adMarkers(this)
-        for (item in skips.visibleTextItems()) {
+        // 只认目标窗口（小窗 / 分屏时就是那个小窗口）里的文字，坐标也按目标窗口归一化
+        val tb = currentSwipeBounds()
+        val tw = tb.width().coerceAtLeast(1).toFloat()
+        val th = tb.height().coerceAtLeast(1).toFloat()
+        for (item in skips.visibleTextItems(within = tb)) {
             val t = item.text
             if (t.contains("自动滑屏")) continue // 自身悬浮窗残留，绝不当作广告
             if (isSelfUiText(t)) continue
-            if (adContinueHint(t) != null) return "继续:$t"
-            if (adTextEvidence(t, item.xNorm, item.yNorm, markers)) return "文字:$t"
+            val cx = (item.centerXPx - tb.left) / tw
+            val cy = (item.centerYPx - tb.top) / th
+            if (adContinueHint(t) != null) return AdSignal("继续:$t", item.centerXPx to item.centerYPx)
+            if (adTextEvidence(t, cx, cy, markers)) return AdSignal("文字:$t")
             if (t.length <= 8 && adCountdownRegex.matches(t) &&
-                item.xNorm > AD_COUNTDOWN_MIN_X && item.yNorm < AD_COUNTDOWN_MAX_Y
+                cx > AD_COUNTDOWN_MIN_X && cy < AD_COUNTDOWN_MAX_Y
             ) {
-                return "倒计时:$t"
+                return AdSignal("倒计时:$t")
             }
         }
         return null
     }
 
-    private suspend fun ocrAdSignal(): String? {
+    private suspend fun ocrAdSignal(): AdSignal? {
         val snap = ocr.snapshot(maxAgeMs = 0L) ?: return null
         val markers = Prefs.adMarkers(this)
-        val w = snap.width.coerceAtLeast(1f)
-        val h = snap.height.coerceAtLeast(1f)
+        // 截图坐标系 → 屏幕坐标系（通常 1:1），再相对目标窗口归一化
+        val sx = screenWidthPx.toFloat() / snap.width.coerceAtLeast(1f)
+        val sy = screenHeightPx.toFloat() / snap.height.coerceAtLeast(1f)
+        val tb = currentSwipeBounds()
+        val tw = tb.width().coerceAtLeast(1).toFloat()
+        val th = tb.height().coerceAtLeast(1).toFloat()
         // 排除自身悬浮窗覆盖的区域：面板标题含“广告”，不排除会永远判成广告中
-        val self = panel.frameInScreen()
+        val self = if (::panel.isInitialized) panel.frameInScreen() else null
         for (line in snap.lines) {
             val t = line.text.trim()
             if (t.isEmpty()) continue
             if (t.contains("自动滑屏")) continue // 自身悬浮窗标题残留
             if (isSelfUiText(t)) continue
-            if (self != null && line.centerX >= self.left && line.centerX <= self.right &&
-                line.centerY >= self.top && line.centerY <= self.bottom
+            val lcx = (line.left + line.right) / 2f * sx
+            val lcy = (line.top + line.bottom) / 2f * sy
+            if (self != null && lcx >= self.left && lcx <= self.right &&
+                lcy >= self.top && lcy <= self.bottom
             ) {
                 continue
             }
-            val cx = ((line.left + line.right) / 2f) / w
-            val cy = ((line.top + line.bottom) / 2f) / h
-            if (adContinueHint(t) != null) return "OCR继续:$t"
-            if (adTextEvidence(t, cx, cy, markers)) return "OCR:$t"
+            // 只要落在目标窗口里的文字（小窗模式下别把身后桌面/其它窗口的 OCR 结果算进来）
+            if (!tb.contains(lcx.toInt(), lcy.toInt())) continue
+            val cx = (lcx - tb.left) / tw
+            val cy = (lcy - tb.top) / th
+            if (adContinueHint(t) != null) return AdSignal("OCR继续:$t", lcx to lcy)
+            if (adTextEvidence(t, cx, cy, markers)) return AdSignal("OCR:$t")
             if (t.length <= 8 && adCountdownRegex.matches(t) &&
                 cx > AD_COUNTDOWN_MIN_X && cy < AD_COUNTDOWN_MAX_Y
             ) {
-                return "OCR倒计时:$t"
+                return AdSignal("OCR倒计时:$t")
             }
         }
         return null
@@ -619,6 +671,8 @@ class SlideAccessibilityService : AccessibilityService() {
         val fromTree: Boolean,
         val signal: String?,
         val hint: String? = null,
+        /** 「上滑继续…」提示的中心点（屏幕坐标），滑动时从这里贴底起手 */
+        val hintPoint: Pair<Float, Float>? = null,
         /** true = 当前顶层页面是自己的界面/系统界面，既不算广告也不算"广告结束" */
         val ignored: Boolean = false,
     )
@@ -654,6 +708,49 @@ class SlideAccessibilityService : AccessibilityService() {
     @Volatile
     private var preSwipeFingerprint = ""
 
+    /** 本段广告已确认多次尝试都不生效，不再自动补滑（等提示消失/下一段广告再恢复） */
+    @Volatile
+    private var adEpisodeGaveUp = false
+
+    /** 最近一次「上滑继续…」提示的中心点（屏幕坐标），用于从提示处贴底起手滑动 */
+    @Volatile
+    private var lastHintPoint: Pair<Float, Float>? = null
+
+    /** 本轮 awaitAdEnd 是否由「上滑继续…」提示触发（决定滑动是否采用贴底起手策略） */
+    @Volatile
+    private var adSwipeFromHint = false
+
+    // ---- 滑动是否生效的兜底校验（小窗 / 滑不到目标窗口时，别一直空滑） ----
+
+    /** 成功派发的滑动序号（每派发一次 +1） */
+    @Volatile
+    private var swipeSerial = 0L
+
+    /** 最近一次派发滑动的时间 / 手势时长 */
+    @Volatile
+    private var lastDispatchAt = 0L
+
+    @Volatile
+    private var lastDispatchDurationMs = 0L
+
+    /** 上一次采样时的页面文字指纹与对应滑动序号 */
+    @Volatile
+    private var stallFp = ""
+
+    @Volatile
+    private var stallFpSerial = 0L
+
+    /** 连续多少次采样"页面文字几乎没变" */
+    @Volatile
+    private var stallNoChange = 0
+
+    @Volatile
+    private var lastStallSampleAt = 0L
+
+    /** 上一次打日志的滑动目标区域，用于区域变化时打一条日志 */
+    @Volatile
+    private var lastLoggedTarget: Rect? = null
+
     private fun hintOf(signal: String?): String? = when {
         signal == null -> null
         signal.startsWith("OCR继续:") -> signal.removePrefix("OCR继续:")
@@ -669,8 +766,10 @@ class SlideAccessibilityService : AccessibilityService() {
      * 换了 → 这一滑生效；没换 → 手势被吞/回弹，才允许补滑。
      */
     private fun pageFingerprint(): String {
+        // 只取目标窗口内的文字：小窗模式下身后桌面的文字不能混进来，否则页面变了也看不出来
+        val target = currentSwipeBounds()
         val sb = StringBuilder(256)
-        for (item in skips.visibleTextItems(limit = 200)) {
+        for (item in skips.visibleTextItems(limit = 200, within = target)) {
             if (isSelfUiText(item.text)) continue
             sb.append(item.text).append('|')
         }
@@ -685,7 +784,10 @@ class SlideAccessibilityService : AccessibilityService() {
         adEpisodeSwiped = false
         adEpisodeSwipes = 0
         adEpisodePageChanged = 0
+        adEpisodeGaveUp = false
         preSwipeFingerprint = ""
+        lastHintPoint = null
+        adSwipeFromHint = false
         Log.i(TAG, "广告证据已安静 ${now - adEvidenceAt}ms，允许识别下一段广告")
     }
 
@@ -694,29 +796,53 @@ class SlideAccessibilityService : AccessibilityService() {
      *
      * 这是"广告后滑两次"的直接防线：
      *  · 距上次滑动不足 [AD_MIN_SWIPE_INTERVAL_MS] → 一律不许（不管检测到什么）；
-     *  · 本段广告已经滑过 → 一律不许（提示残留 / 标记闪回 / OCR 延迟识别都不再算）；
-     *  · 只有"这段广告还没滑过"才允许。
+     *  · 上一次滑动还没校验完（pageChanged == 0）→ 不许；
+     *  · 上一次滑动校验为已生效（pageChanged == 1）→ 不许（提示残留 / 标记闪回都不再算）；
+     *  · 只有"还没滑过"，或"确认上一次没生效且还没到尝试上限"才允许（有限次补滑）。
      */
     private fun canSwipeThisEpisode(now: Long): Boolean {
         if (now - lastAdSwipeAt < AD_MIN_SWIPE_INTERVAL_MS) return false
-        return !adEpisodeSwiped
+        if (!adEpisodeSwiped) return true
+        return adEpisodePageChanged == 2 && !adEpisodeGaveUp && adEpisodeSwipes < AD_EPISODE_MAX_SWIPES
     }
 
     /**
-     * 滑完之后对照一次滑前/滑后的页面文字指纹，只用于日志诊断：
-     * 让用户（和下次排查）能一眼看出"这一滑到底有没有翻页"。
+     * 每次「广告后」滑动之后（已等完手势 + 稳定时间），判定这一滑到底有没有生效：
+     *  · 提示仍在 / 广告标记仍在，且页面文字几乎没变（或节点树读不到文字）→ 没生效，允许有限次补滑；
+     *  · 页面文字已变化，或提示/标记已消失 → 生效，本段广告结束，绝不再滑第二下。
      */
-    private fun logPageAfterSwipe() {
+    private fun verifyPendingAdSwipe(probe: AdProbe) {
         if (!adEpisodeSwiped || adEpisodePageChanged != 0) return
         val pre = preSwipeFingerprint
         val cur = pageFingerprint()
-        val same = pre.isNotEmpty() && cur.isNotEmpty() && textSimilarity(pre, cur) >= 0.95
-        adEpisodePageChanged = if (same) 2 else 1
-        Log.i(
-            TAG,
-            "滑前/滑后页面指纹比对：${if (same) "几乎没变（手势可能被吞，可手动补一下）" else "已切换（滑动生效）"} " +
-                "len=${pre.length}/${cur.length}",
-        )
+        val fpUsable = pre.isNotEmpty() && cur.isNotEmpty()
+        val pageSame = fpUsable && textSimilarity(pre, cur) >= 0.95
+        val hintStill = probe.hint != null
+        val adStill = probe.ad == true
+        val ineffective = when {
+            hintStill -> !fpUsable || pageSame
+            adStill -> !fpUsable || pageSame
+            else -> false
+        }
+        if (!ineffective) {
+            adEpisodePageChanged = 1
+            Log.i(
+                TAG,
+                "滑前/滑后校验：已生效（提示${if (hintStill) "仍在" else "已消失"}，" +
+                    "文字指纹${if (!fpUsable) "不可用" else if (pageSame) "未变" else "已变化"}）",
+            )
+        } else {
+            adEpisodePageChanged = 2
+            Log.i(
+                TAG,
+                "滑前/滑后校验：未生效（第 $adEpisodeSwipes/$AD_EPISODE_MAX_SWIPES 次尝试，" +
+                    "文字指纹${if (!fpUsable) "不可用" else "几乎没变"}）",
+            )
+            if (adEpisodeSwipes >= AD_EPISODE_MAX_SWIPES) {
+                adEpisodeGaveUp = true
+                Log.i(TAG, "连续 $adEpisodeSwipes 次滑动都没生效，本段广告不再自动补滑")
+            }
+        }
     }
 
     /** 记一次「广告后」滑动：指纹、时间、次数一起落账 */
@@ -741,6 +867,7 @@ class SlideAccessibilityService : AccessibilityService() {
         adEpisodePageChanged = 0
         preSwipeFingerprint = ""
         lastAdSwipeAt = 0L
+        adSwipeFromHint = false
         Log.w(TAG, "广告后滑动未生效，已回滚本段状态（不算滑过）")
     }
 
@@ -750,18 +877,24 @@ class SlideAccessibilityService : AccessibilityService() {
      * [treeAuthoritative] 表示上一次命中的是节点树，此时"节点树看不到"就可以直接判定广告结束；
      * 若上一次命中来自 OCR，则必须等下一次 OCR 结果才能下结论，避免限流窗口里误判。
      */
-    private suspend fun adProbe(treeAuthoritative: Boolean): AdProbe {
+    private suspend fun adProbe(treeAuthoritative: Boolean, forceOcr: Boolean = false): AdProbe {
         val pkg = currentTopPackage()
         if (pkg != null && IGNORE_PACKAGES.contains(pkg)) {
             return AdProbe(false, false, null, ignored = true)
         }
-        treeAdSignal()?.let { return AdProbe(true, true, it, hintOf(it)) }
+        treeAdSignal()?.let {
+            return AdProbe(true, true, it.signal, hintOf(it.signal), it.hintPoint)
+        }
         if (treeAuthoritative) return AdProbe(false, true, null)
         val now = nowMs()
-        if (now - lastAdOcrAt < AD_OCR_INTERVAL_MS) return AdProbe(null, false, null)
+        if (!forceOcr && now - lastAdOcrAt < AD_OCR_INTERVAL_MS) return AdProbe(null, false, null)
         lastAdOcrAt = now
-        val s = ocrAdSignal()
-        return if (s != null) AdProbe(true, false, s, hintOf(s)) else AdProbe(false, false, null)
+        val hit = ocrAdSignal()
+        return if (hit != null) {
+            AdProbe(true, false, hit.signal, hintOf(hit.signal), hit.hintPoint)
+        } else {
+            AdProbe(false, false, null)
+        }
     }
 
     /**
@@ -784,12 +917,19 @@ class SlideAccessibilityService : AccessibilityService() {
                 delay(500)
                 continue
             }
-            // 先比对上一滑的页面指纹：低速档手势长（最长 3.9s），
-            // 若先 expire 会把状态清掉，这条诊断日志就永远打不出来。
-            logPageAfterSwipe()
-            // 本段广告证据安静够久 → 才允许把它当成"下一段广告"
-            expireAdEpisode(nowMs())
-            val probe = adProbe(fromTree)
+            // 「仅在选中的应用内生效」：切到其它应用期间不探测、不滑动。
+            // 清掉本屏的临时计时，回到已选应用后重新开始识别，避免把离开前看到的广告当成刚出现。
+            if (!isForegroundAllowed()) {
+                firstSeenAt = 0L
+                hintSince = 0L
+                setRunStatus(RunStatus(running = true, adActive = false, text = APP_FILTER_STATUS))
+                delay(AD_CHECK_INTERVAL_MS)
+                continue
+            }
+            // 先探测当前状态：上一滑的校验要依赖"提示是否还在"
+            // （校验时会绕过 OCR 限流做一次新鲜探测，保证判断准）
+            val verifying = adEpisodeSwiped && adEpisodePageChanged == 0
+            val probe = adProbe(treeAuthoritative = if (verifying) false else fromTree, forceOcr = verifying)
             val now = nowMs()
             if (probe.ignored) {
                 // 当前顶层是自己的界面 / 系统界面：既不算广告，也不该"广告结束"
@@ -798,24 +938,46 @@ class SlideAccessibilityService : AccessibilityService() {
                 delay(AD_CHECK_INTERVAL_MS)
                 continue
             }
+            // 先校验上一滑是否生效，再 expire（低速档手势长，先 expire 会把状态提前清掉）
+            verifyPendingAdSwipe(probe)
             val hint = probe.hint
             if (probe.ad == true || hint != null) adEvidenceAt = now
+            // 本段广告证据安静够久 → 才允许把它当成"下一段广告"
+            expireAdEpisode(now)
             if (hint != null) {
-                // 红果式「上滑继续看短剧」：广告已播完，只差上滑；稳定 1s 就滑一次。
-                // 若本段广告已经滑过（例如"标记消失"先触发了一次），这里绝对不能再来第二下。
-                if (!canSwipeThisEpisode(now)) {
-                    hintSince = now
-                    // 长时间还停在这里，说明这一滑可能没生效：提示用户手动补一下，而不是悄悄连滑
-                    val stuck = now - lastAdSwipeAt >= 3000L
+                // 记下提示所在位置：触发滑动时从这里贴底起手（互动广告内容区会吃掉触摸）
+                probe.hintPoint?.let { lastHintPoint = it }
+                if (adEpisodeGaveUp) {
+                    // 多次滑动都没生效：不再自动补滑，避免"一直滑不过去还在一直滑"
+                    hintSince = 0L
                     setRunStatus(
                         RunStatus(
                             running = true,
                             adActive = true,
-                            text = if (stuck) {
-                                "广告已播完 · 已滑过（若未翻页请手动上滑一次）"
-                            } else {
-                                "广告已播完 · 本轮已滑过，等待页面切换"
-                            },
+                            text = "广告已播完 · 多次滑动未生效，已停止自动上滑（请手动上滑）",
+                            lastSignal = hint,
+                        ),
+                    )
+                    delay(300)
+                    continue
+                }
+                // 红果式「上滑继续看短剧」：广告已播完，只差上滑；稳定 1s 就滑一次。
+                // 若本段广告已确认滑过（页面已切换），这里绝对不能再来第二下；
+                // 只有上一次滑动被判定"没生效"且还没到尝试上限，才允许补滑。
+                if (!canSwipeThisEpisode(now)) {
+                    hintSince = now
+                    val failedBefore = adEpisodeSwiped && adEpisodePageChanged == 2
+                    val stuck = now - lastAdSwipeAt >= 3000L
+                    val statusText = when {
+                        failedBefore -> "广告已播完 · 这一次没滑动，准备重试（第 ${adEpisodeSwipes + 1}/$AD_EPISODE_MAX_SWIPES 次）"
+                        stuck -> "广告已播完 · 已滑过（若未翻页请手动上滑一次）"
+                        else -> "广告已播完 · 本轮已滑过，等待页面切换"
+                    }
+                    setRunStatus(
+                        RunStatus(
+                            running = true,
+                            adActive = true,
+                            text = statusText,
                             lastSignal = hint,
                         ),
                     )
@@ -824,23 +986,28 @@ class SlideAccessibilityService : AccessibilityService() {
                 }
                 if (hintSince == 0L) {
                     hintSince = now
-                    Log.i(TAG, "检测到广告播完提示「$hint」（${probe.signal}），等待稳定后滑动")
+                    if (adEpisodeSwiped) {
+                        Log.i(TAG, "提示仍在，准备第 ${adEpisodeSwipes + 1} 次补滑：「$hint」（${probe.signal}）")
+                    } else {
+                        Log.i(TAG, "检测到广告播完提示「$hint」（${probe.signal}），等待稳定后滑动")
+                    }
                 }
                 setRunStatus(
                     RunStatus(
                         running = true,
                         adActive = true,
-                        text = "广告已播完 · 即将滑动",
+                        text = if (adEpisodeSwiped) "广告已播完 · 准备重试滑动" else "广告已播完 · 即将滑动",
                         lastSignal = hint,
                     ),
                 )
                 if (now - hintSince >= AD_HINT_CONFIRM_MS) {
-                    Log.i(TAG, "广告播完提示稳定 ${now - hintSince}ms，触发滑动")
+                    Log.i(TAG, "广告播完提示稳定 ${now - hintSince}ms，触发滑动（第 ${adEpisodeSwipes + 1} 次）")
+                    adSwipeFromHint = true
                     setRunStatus(
                         RunStatus(
                             running = true,
                             adActive = false,
-                            text = "广告已结束 · 已滑动",
+                            text = if (adEpisodeSwiped) "广告已播完 · 重新滑动" else "广告已结束 · 已滑动",
                             lastSignal = hint,
                         ),
                     )
@@ -895,11 +1062,18 @@ class SlideAccessibilityService : AccessibilityService() {
                     if (!canSwipeThisEpisode(now)) {
                         Log.i(TAG, "广告标记消失，但本段广告已滑过（${adEpisodeSwipes} 次），忽略本次触发")
                         firstSeenAt = 0L
-                        setRunStatus(RunStatus(running = true, adActive = false, text = "运行中 · 等待下一段广告"))
+                        setRunStatus(
+                            RunStatus(
+                                running = true,
+                                adActive = false,
+                                text = if (adEpisodeGaveUp) "多次滑动未生效，已跳过本段广告" else "运行中 · 等待下一段广告",
+                            ),
+                        )
                         delay(AD_CHECK_INTERVAL_MS)
                         continue
                     }
-                    Log.i(TAG, "广告结束（$lastSignal 已消失），触发滑动")
+                    Log.i(TAG, "广告结束（$lastSignal 已消失），触发滑动（第 ${adEpisodeSwipes + 1} 次）")
+                    adSwipeFromHint = false
                     setRunStatus(
                         RunStatus(
                             running = true,
@@ -942,9 +1116,20 @@ class SlideAccessibilityService : AccessibilityService() {
         adEpisodeSwiped = false
         adEpisodeSwipes = 0
         adEpisodePageChanged = 0
+        adEpisodeGaveUp = false
         preSwipeFingerprint = ""
+        lastHintPoint = null
+        adSwipeFromHint = false
         lastAdSwipeAt = 0L
         adEvidenceAt = 0L
+        // 滑不动兜底校验也归零
+        swipeSerial = 0L
+        lastDispatchAt = 0L
+        lastDispatchDurationMs = 0L
+        stallFp = ""
+        stallFpSerial = 0L
+        stallNoChange = 0
+        lastStallSampleAt = 0L
         slideJob?.cancel()
         slideJob = scope.launch {
             Log.i(TAG, "开始滑动 gen=$gen dir=${dir.id} mode=$mode")
@@ -992,6 +1177,7 @@ class SlideAccessibilityService : AccessibilityService() {
 
     private suspend fun runSlideLoop(gen: Int, initialDirection: SwipeDirection) {
         var direction = initialDirection
+        var stopText: String? = null
         while (scope.isActive && runGeneration == gen) {
             if (Prefs.automationPaused(this)) {
                 delay(500)
@@ -1001,8 +1187,23 @@ class SlideAccessibilityService : AccessibilityService() {
                 delay(500)
                 continue
             }
+            // 「仅在选中的应用内生效」：当前目标应用（含小窗播放的应用）不在名单里就什么都不做
+            if (!isForegroundAllowed()) {
+                setRunStatus(RunStatus(running = true, adActive = false, text = APP_FILTER_STATUS))
+                delay(AD_CHECK_INTERVAL_MS)
+                continue
+            }
 
-            when (Prefs.pauseMode(this)) {
+            val mode = Prefs.pauseMode(this)
+            // 周期性滑动模式（不含「广告后」）：滑了半天页面纹丝不动 → 判定滑不过去（比如小窗没找到、
+            // 或目标窗口不响应），停手并提示，别一直空滑。"广告后"有自己的有限次补滑逻辑。
+            if (mode != PauseMode.AD_END && checkSwipeStall()) {
+                stopText = "已停止 · 连续 $SWIPE_STALL_LIMIT 次滑动页面无变化（可能没滑到目标窗口）"
+                Log.i(TAG, "连续 $SWIPE_STALL_LIMIT 次滑动后页面仍无变化，判定滑不过去，停止滑动")
+                break
+            }
+
+            when (mode) {
                 PauseMode.KEYWORD -> {
                     // 关键词模式：先识别，命中才滑
                     val direction2 = Prefs.keywordDirection(this)
@@ -1049,7 +1250,15 @@ class SlideAccessibilityService : AccessibilityService() {
                     direction = Prefs.direction(this)
                     // 滑之前记下这一屏的文字指纹，滑完用它判断"到底有没有翻页"
                     beginAdEpisodeSwipe()
-                    val gestureMs = dispatchSlide(direction, gen, SAFE_MIN_GESTURE_MS)
+                    // 由「上滑继续看短剧」提示触发时，带上提示位置，采用贴底起手策略
+                    val hintAnchor = if (adSwipeFromHint) lastHintPoint else null
+                    val gestureMs = dispatchSlide(
+                        direction,
+                        gen,
+                        SAFE_MIN_GESTURE_MS,
+                        hintPoint = hintAnchor,
+                        attempt = adEpisodeSwipes,
+                    )
                     if (gestureMs == 0L) {
                         // 手势没派发出去（被占用 / 已换轮次）：回滚，否则本段会被当成"已滑过"而卡住
                         rollbackAdEpisodeSwipe()
@@ -1064,9 +1273,46 @@ class SlideAccessibilityService : AccessibilityService() {
         }
         Log.i(TAG, "滑动循环退出 gen=$gen (当前 gen=$runGeneration)")
         if (runGeneration == gen) {
-            setRunStatus(RunStatus(running = false, adActive = false, text = "已停止"))
+            setRunStatus(RunStatus(running = false, adActive = false, text = stopText ?: "已停止"))
             if (::panel.isInitialized) panel.refresh()
         }
+    }
+
+    /**
+     * 周期性滑动模式的兜底校验：滑动之后页面文字长时间几乎没变化，说明这一滑可能根本没落到
+     * 目标上（比如小窗没被识别出来、滑在了窗口外面）。连续 [SWIPE_STALL_LIMIT] 次采样都没变化
+     * 就返回 true，让调用方停止滑动——宁可停手让用户手动处理，也不无限空滑。
+     * 页面没有可读文字（指纹为空）时无法判断，直接放行，避免误停。
+     */
+    private fun checkSwipeStall(): Boolean {
+        if (swipeSerial == 0L) return false
+        // 距离上次采样之后没派发过新滑动：不用比
+        if (swipeSerial == stallFpSerial) return false
+        val now = nowMs()
+        if (now - lastStallSampleAt < SWIPE_STALL_INTERVAL_MS) return false
+        lastStallSampleAt = now
+        val cur = pageFingerprint()
+        if (cur.isEmpty()) {
+            stallFp = ""
+            return false
+        }
+        if (stallFp.isEmpty()) {
+            // 第一次只记基准
+            stallFp = cur
+            stallFpSerial = swipeSerial
+            return false
+        }
+        val changed = textSimilarity(stallFp, cur) < SWIPE_STALL_SIMILARITY
+        stallFp = cur
+        stallFpSerial = swipeSerial
+        if (changed) {
+            if (stallNoChange > 0) Log.i(TAG, "滑动后页面已变化，清零无变化计数")
+            stallNoChange = 0
+            return false
+        }
+        stallNoChange++
+        Log.i(TAG, "滑动后页面文字几乎没变（连续第 $stallNoChange 次，目标=$lastLoggedTarget）")
+        return stallNoChange >= SWIPE_STALL_LIMIT
     }
 
     /**
@@ -1078,6 +1324,14 @@ class SlideAccessibilityService : AccessibilityService() {
         while (scope.isActive && runGeneration == gen) {
             if (Prefs.automationPaused(this)) {
                 delay(300)
+                continue
+            }
+            // 「仅在选中的应用内生效」：不在名单里时不截图、不识别、不滑动
+            if (!isForegroundAllowed()) {
+                lastKeywordScreen = ""
+                sameScreenTriggers = 0
+                setRunStatus(RunStatus(running = true, adActive = false, text = APP_FILTER_STATUS))
+                delay(AD_CHECK_INTERVAL_MS)
                 continue
             }
             val interval = Prefs.keywordIntervalMs(this)
@@ -1132,13 +1386,23 @@ class SlideAccessibilityService : AccessibilityService() {
      * 派发一次滑动，返回手势实际时长（0 = 派发失败）。
      * 调用方需要这个时长：手势在 duration 毫秒内一直是"进行中"，
      * 这段时间里探测到的页面状态都是中间态，不能据此再滑一次。
+     *
+     * @param hintPoint 「上滑继续看短剧」提示中心点（屏幕坐标）；非空时 AD_END 用贴底起手策略
+     * @param attempt 本段广告的第几次尝试（1 起），用来切换起手位置做容错
      */
     private fun dispatchSlide(
         direction: SwipeDirection,
         gen: Int,
         minDurationMs: Long = 0L,
+        hintPoint: Pair<Float, Float>? = null,
+        attempt: Int = 1,
     ): Long {
         if (runGeneration != gen) return 0L
+        // 最后一道门禁：任何滑动派发前都再确认一次，避免窗口切换瞬间把滑动派发到未选应用
+        if (!isForegroundAllowed()) {
+            Log.i(TAG, "当前应用不在生效列表，取消本次滑动派发")
+            return 0L
+        }
         val speed = Prefs.speed(this)
         var duration = Gestures.durationForSpeed(speed)
         if (minDurationMs > 0L && duration < minDurationMs) {
@@ -1147,60 +1411,282 @@ class SlideAccessibilityService : AccessibilityService() {
             Log.d(TAG, "手势时长 ${duration}ms 偏短，按 ${minDurationMs}ms 派发以避免 fling 连翻")
             duration = minDurationMs
         }
-        val points = buildSlidePoints(direction)
+        // 全屏时目标就是整块屏幕；小米小窗 / 分屏 / 画中画时取应用窗口自己的 bounds，
+        // 滑动位置和距离都按这个区域自适应，避免滑在窗口外面没反应
+        val target = currentSwipeBounds()
+        logSwipeTargetIfChanged(target)
+        val points = buildSlidePoints(direction, target, hintPoint, attempt)
         val gesture = Gestures.buildGesture(points, duration)
         val ok = Gestures.dispatch(this, gesture)
         if (!ok) {
             Log.w(TAG, "滑动派发失败 direction=${direction.id}")
             return 0L
         }
-        Prefs.addStats(this, swipes = 1, distance = swipeDistanceCm())
+        swipeSerial++
+        lastDispatchAt = nowMs()
+        lastDispatchDurationMs = duration
+        Prefs.addStats(this, swipes = 1, distance = swipeDistanceCm(target))
         return duration
     }
 
-    /** 方向命名 = 手指移动方向 */
-    private fun buildSlidePoints(direction: SwipeDirection): List<Pair<Float, Float>> {
-        val w = screenWidthPx.toFloat()
-        val h = screenHeightPx.toFloat()
-        val startJitter = dp(JITTER_START_DP)
-        val ctrlJitter = dp(JITTER_CONTROL_DP)
+    private data class TargetWindow(val bounds: Rect, val pkg: String?)
+
+    /**
+     * 当前操作目标窗口：屏幕区域 + 所属应用包名。
+     * 正常全屏时就是整块屏幕；小米小窗 / 分屏 / 画中画时，应用窗口只占屏幕一小块，
+     * 此时必须按窗口自己的 bounds 计算滑动位置和距离，否则手指落在窗口外，怎么滑都没反应。
+     * 取 windows 里最靠前的"非自身/非系统"应用窗口；拿不到就退回活动窗口根节点，再退回全屏。
+     * 包名取自同一个窗口（而不是 rootInActiveWindow）：小窗播放时活动窗口可能是桌面，
+     * 只有窗口列表里的根节点包名才是正在播放视频的应用。
+     */
+    private fun currentTargetWindow(): TargetWindow {
+        val full = Rect(0, 0, screenWidthPx, screenHeightPx)
+        try {
+            val wins = windows
+            if (wins != null) {
+                for (w in wins) {
+                    val type = try {
+                        w.type
+                    } catch (t: Throwable) {
+                        -1
+                    }
+                    if (type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val root = try {
+                        w.root
+                    } catch (t: Throwable) {
+                        null
+                    } ?: continue
+                    val pkg = try {
+                        root.packageName?.toString()
+                    } catch (t: Throwable) {
+                        null
+                    }
+                    if (pkg != null && pkg in IGNORE_PACKAGES) continue
+                    val wr = Rect()
+                    try {
+                        w.getBoundsInScreen(wr)
+                    } catch (t: Throwable) {
+                        wr.setEmpty()
+                    }
+                    val rr = Rect()
+                    try {
+                        root.getBoundsInScreen(rr)
+                    } catch (t: Throwable) {
+                        rr.setEmpty()
+                    }
+                    val b = pickWindowBounds(wr, rr, full) ?: continue
+                    // 过滤掉不可见的微型窗口，免得把 1px 的浮层当成目标
+                    if (b.width() < screenWidthPx * MIN_TARGET_FRACTION ||
+                        b.height() < screenHeightPx * MIN_TARGET_FRACTION
+                    ) {
+                        continue
+                    }
+                    return TargetWindow(b, pkg)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.v(TAG, "读取窗口 bounds 失败: ${t.message}")
+        }
+        // 回退：活动窗口根节点 bounds
+        try {
+            val r = rootInActiveWindow
+            if (r != null) {
+                val pkg = r.packageName?.toString()
+                if (pkg == null || pkg !in IGNORE_PACKAGES) {
+                    val rb = Rect()
+                    r.getBoundsInScreen(rb)
+                    val b = pickWindowBounds(Rect(), rb, full)
+                    if (b != null && b.width() >= screenWidthPx * MIN_TARGET_FRACTION &&
+                        b.height() >= screenHeightPx * MIN_TARGET_FRACTION
+                    ) {
+                        return TargetWindow(b, pkg)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return TargetWindow(full, currentTopPackage())
+    }
+
+    private fun currentSwipeBounds(): Rect = currentTargetWindow().bounds
+
+    /**
+     * 应用白名单门禁：未开启「仅在选中的应用内生效」时一律放行；
+     * 开启后只有目标窗口所属应用在勾选列表里才允许滑动/点击。
+     * 目标包名优先取窗口列表里真正的目标窗口（小窗播放时就是小窗里的视频应用），
+     * 拿不到再退回活动窗口包名；仍然拿不到按"不允许"处理，宁可不操作也不误操作。
+     */
+    private fun isForegroundAllowed(): Boolean {
+        if (!Prefs.appFilterEnabled(this)) return true
+        val pkg = currentTargetWindow().pkg ?: currentTopPackage()
+        val ok = Prefs.isAppAllowed(this, pkg)
+        if (!ok) {
+            val now = nowMs()
+            if (now - lastFilterLogAt >= 5000L) {
+                lastFilterLogAt = now
+                Log.i(TAG, "当前目标应用 ${pkg ?: "未知"} 不在生效应用列表，暂停操作")
+            }
+        }
+        return ok
+    }
+
+    /** 在窗口框与根节点框之间选出合理的目标区域：两者都有效时取交集（小窗场景交集就是内容区） */
+    private fun pickWindowBounds(windowRect: Rect, rootRect: Rect, full: Rect): Rect? {
+        val hasWin = !windowRect.isEmpty() && windowRect.width() > 0 && windowRect.height() > 0
+        val hasRoot = !rootRect.isEmpty() && rootRect.width() > 0 && rootRect.height() > 0
+        val out = Rect()
+        when {
+            hasWin && hasRoot -> {
+                val smaller = if (windowRect.width().toLong() * windowRect.height() <=
+                    rootRect.width().toLong() * rootRect.height()
+                ) {
+                    windowRect
+                } else {
+                    rootRect
+                }
+                if (!out.setIntersect(windowRect, rootRect) ||
+                    out.width() < smaller.width() / 2 ||
+                    out.height() < smaller.height() / 2
+                ) {
+                    out.set(smaller)
+                }
+            }
+            hasWin -> out.set(windowRect)
+            hasRoot -> out.set(rootRect)
+            else -> return null
+        }
+        if (!out.intersect(full) || out.width() <= 0 || out.height() <= 0) return null
+        return out
+    }
+
+    private fun logSwipeTargetIfChanged(target: Rect) {
+        val prev = lastLoggedTarget
+        if (prev != null && prev == target) return
+        lastLoggedTarget = Rect(target)
+        val small = target.width() < screenWidthPx * 0.9f || target.height() < screenHeightPx * 0.9f
+        if (small) {
+            Log.i(TAG, "检测到小窗/分屏窗口，滑动目标区域=$target（按窗口大小自适应位置与距离）")
+        } else {
+            Log.i(TAG, "滑动目标区域=$target")
+        }
+    }
+
+    /**
+     * 方向命名 = 手指移动方向；起止点 / 距离按 [target]（全屏或小窗窗口）自适应。
+     *
+     * 三种起手策略：
+     *  · hintUp 且 attempt=1：从「上滑继续看短剧」提示中心贴底起手向上滑——
+     *    互动广告的内容区（带「点击进入游戏」等按钮）会把触摸吃掉，必须从底部提示带起手；
+     *  · hintUp 且 attempt=2：兜底从窗口底部 10% 处起手、长距离上滑（换个位置/行程再试一次）；
+     *  · 其他情况（含 attempt>=3）：目标区域正中间按比例滑（正常 25%↔75%，小窗则为小窗高度的 25%↔75%）。
+     */
+    private fun buildSlidePoints(
+        direction: SwipeDirection,
+        target: Rect = currentSwipeBounds(),
+        hintPoint: Pair<Float, Float>? = null,
+        attempt: Int = 1,
+    ): List<Pair<Float, Float>> {
+        val tw = target.width().toFloat().coerceAtLeast(1f)
+        val th = target.height().toFloat().coerceAtLeast(1f)
+        val short = minOf(tw, th)
+        val baseStartJitter = minOf(dp(JITTER_START_DP), short * 0.03f)
+        val ctrlJitter = minOf(dp(JITTER_CONTROL_DP), short * 0.04f)
         val inset = EDGE_INSET_RATIO
+        val hintUp = direction == SwipeDirection.UP && hintPoint != null
+        var startJitter = baseStartJitter
 
         var sx: Float
         var sy: Float
         var ex: Float
         var ey: Float
-        when (direction) {
-            SwipeDirection.UP -> {
-                sx = w * 0.5f; sy = h * (1f - inset); ex = w * 0.5f; ey = h * inset
+        when {
+            hintUp && attempt <= 1 -> {
+                sx = hintPoint!!.first
+                sy = hintPoint.second
+                ex = sx
+                ey = maxOf(target.top + th * 0.15f, sy - th * 0.42f)
+                startJitter = minOf(baseStartJitter, th * 0.012f)
             }
 
-            SwipeDirection.DOWN -> {
-                sx = w * 0.5f; sy = h * inset; ex = w * 0.5f; ey = h * (1f - inset)
+            hintUp && attempt == 2 -> {
+                sx = target.left + tw * 0.5f
+                sy = target.top + th * 0.90f
+                ex = sx
+                ey = target.top + th * 0.12f
+                startJitter = minOf(baseStartJitter, th * 0.012f)
             }
 
-            SwipeDirection.LEFT -> {
-                sx = w * (1f - inset); sy = h * 0.5f; ex = w * inset; ey = h * 0.5f
-            }
+            else -> when (direction) {
+                SwipeDirection.UP -> {
+                    sx = target.left + tw * 0.5f
+                    sy = target.top + th * (1f - inset)
+                    ex = sx
+                    ey = target.top + th * inset
+                }
 
-            SwipeDirection.RIGHT -> {
-                sx = w * inset; sy = h * 0.5f; ex = w * (1f - inset); ey = h * 0.5f
+                SwipeDirection.DOWN -> {
+                    sx = target.left + tw * 0.5f
+                    sy = target.top + th * inset
+                    ex = sx
+                    ey = target.top + th * (1f - inset)
+                }
+
+                SwipeDirection.LEFT -> {
+                    sx = target.left + tw * (1f - inset)
+                    sy = target.top + th * 0.5f
+                    ex = target.left + tw * inset
+                    ey = sy
+                }
+
+                SwipeDirection.RIGHT -> {
+                    sx = target.left + tw * inset
+                    sy = target.top + th * 0.5f
+                    ex = target.left + tw * (1f - inset)
+                    ey = sy
+                }
             }
         }
 
-        val jx1 = (Math.random().toFloat() * 2f - 1f) * startJitter
-        val jy1 = (Math.random().toFloat() * 2f - 1f) * startJitter
-        val jx2 = (Math.random().toFloat() * 2f - 1f) * startJitter
-        val jy2 = (Math.random().toFloat() * 2f - 1f) * startJitter
+        // 起手点千万不能落在自己的悬浮球/面板上（否则手势会被自己的窗口接走）
+        if (::panel.isInitialized) {
+            val f = panel.frameInScreen()
+            if (f != null) {
+                val margin = dp(8f)
+                if (sx >= f.left - margin && sx <= f.right + margin &&
+                    sy >= f.top - margin && sy <= f.bottom + margin
+                ) {
+                    val candidates = listOf(
+                        target.left + tw * 0.2f,
+                        target.left + tw * 0.8f,
+                        target.left + tw * 0.5f,
+                    )
+                    val safeX = candidates.firstOrNull { it < f.left - margin || it > f.right + margin }
+                    if (safeX != null) {
+                        val dx = safeX - sx
+                        sx += dx
+                        ex += dx
+                    }
+                }
+            }
+        }
 
-        sx = (sx + jx1).coerceIn(w * 0.05f, w * 0.95f)
-        sy = (sy + jy1).coerceIn(h * 0.05f, h * 0.95f)
-        ex = (ex + jx2).coerceIn(w * 0.05f, w * 0.95f)
-        ey = (ey + jy2).coerceIn(h * 0.05f, h * 0.95f)
+        val minX = target.left + tw * 0.04f
+        val maxX = target.right - tw * 0.04f
+        val minY = target.top + th * 0.04f
+        val maxY = target.bottom - th * 0.04f
+        val jx1 = rndSigned(startJitter)
+        val jy1 = rndSigned(startJitter)
+        val jx2 = rndSigned(startJitter)
+        val jy2 = rndSigned(startJitter)
+
+        sx = (sx + jx1).coerceIn(minX, maxX)
+        sy = (sy + jy1).coerceIn(minY, maxY)
+        ex = (ex + jx2).coerceIn(minX, maxX)
+        ey = (ey + jy2).coerceIn(minY, maxY)
 
         // 控制点：中点 + 垂直方向抖动，让轨迹不是完美直线
-        val cx = (sx + ex) / 2f + (Math.random().toFloat() * 2f - 1f) * ctrlJitter
-        val cy = (sy + ey) / 2f + (Math.random().toFloat() * 2f - 1f) * ctrlJitter
+        val cx = ((sx + ex) / 2f + rndSigned(ctrlJitter)).coerceIn(minX, maxX)
+        val cy = ((sy + ey) / 2f + rndSigned(ctrlJitter)).coerceIn(minY, maxY)
 
         val points = ArrayList<Pair<Float, Float>>(14)
         val steps = 12
@@ -1215,9 +1701,12 @@ class SlideAccessibilityService : AccessibilityService() {
         return points
     }
 
-    /** 一次滑动约"半个屏幕高"的行程，换算成厘米用于统计 */
-    private fun swipeDistanceCm(): Int {
-        val hDp = screenHeightPx / density
+    private fun rndSigned(amplitude: Float): Float =
+        (Math.random().toFloat() * 2f - 1f) * amplitude
+
+    /** 一次滑动约"目标区域半个高"的行程（小窗时按小窗高度折算），换算成厘米用于统计 */
+    private fun swipeDistanceCm(target: Rect): Int {
+        val hDp = target.height() / density
         val traveledDp = hDp * 0.5f
         val inches = traveledDp / 160f
         return (inches * 2.54f * 100f).toInt()
@@ -1228,6 +1717,7 @@ class SlideAccessibilityService : AccessibilityService() {
     private suspend fun maybeEnableAutoplay(pkg: String, cls: String?) {
         if (!Prefs.autoplayEnabled(this)) return
         if (Prefs.automationPaused(this)) return
+        if (!Prefs.isAppAllowed(this, pkg)) return
         if (nowMs() - lastAutoplayAt < AUTOPLAY_COOLDOWN_MS) return
         val labels = AUTOPLAY_LABELS[pkg] ?: return
         delay(600)
