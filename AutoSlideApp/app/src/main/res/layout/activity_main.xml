@@ -289,6 +289,7 @@
                     app:singleSelection="true">
 
                     <com.google.android.material.button.MaterialButton
+                        style="@style/SlideModeButton"
                         android:id="@+id/btn_mode_keyword"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -299,6 +300,7 @@
                         android:textSize="12sp" />
 
                     <com.google.android.material.button.MaterialButton
+                        style="@style/SlideModeButton"
                         android:id="@+id/btn_mode_none"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -309,6 +311,7 @@
                         android:textSize="12sp" />
 
                     <com.google.android.material.button.MaterialButton
+                        style="@style/SlideModeButton"
                         android:id="@+id/btn_mode_fixed"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -319,6 +322,7 @@
                         android:textSize="12sp" />
 
                     <com.google.android.material.button.MaterialButton
+                        style="@style/SlideModeButton"
                         android:id="@+id/btn_mode_random"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -329,6 +333,7 @@
                         android:textSize="12sp" />
 
                     <com.google.android.material.button.MaterialButton
+                        style="@style/SlideModeButton"
                         android:id="@+id/btn_mode_ad_end"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"

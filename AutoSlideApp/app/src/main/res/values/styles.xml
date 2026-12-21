@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <style name="SlideModeButton" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="backgroundTint">@color/slide_mode_background</item>
+        <item name="android:textColor">@color/slide_mode_text</item>
+    </style>
+
     <!-- 悬浮窗上的圆形/方形按钮 -->
     <style name="FloatingButton">
         <item name="android:layout_width">@dimen/floating_button_size</item>
