@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- 仅用于检查 GitHub Releases 更新，不上传任何屏幕内容 -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- 悬浮窗（悬浮球 / 录制提示层 / 回放反馈层） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 常驻通知保活 -->

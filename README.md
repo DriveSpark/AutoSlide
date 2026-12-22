@@ -133,6 +133,7 @@ adb shell dumpsys meminfo com.ttxz.autoslide   # 退出后该包名不存在
 
 ## 说明
 
-- 全部识别与自动化都在本机完成，不联网、不上传任何屏幕内容。
-- 无账号、授权码或联网服务功能。
+- 全部识别与自动化都在本机完成，不上传任何屏幕内容。
+- 「检查更新」会读取 GitHub Releases 的公开接口（`https://api.github.com/repos/DriveSpark/AutoSlide/releases/latest`）获取新版本信息并下载 APK；启动后每 24 小时最多自动检查一次，也可在「我的」页手动检查。
+- 无账号、授权码或后台联网服务功能。
 - 自动化操作可能违反目标应用的用户协议，仅供自用与学习。

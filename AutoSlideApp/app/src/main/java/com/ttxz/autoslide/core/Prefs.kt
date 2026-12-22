@@ -63,6 +63,12 @@ object Prefs {
      */
     const val K_EXITED = "exitedByUser"
 
+    // ---- 检查更新（GitHub Releases）----
+    /** 上次自动检查更新的时间戳（毫秒），避免频繁请求 GitHub API */
+    const val K_LAST_UPDATE_CHECK_MS = "lastUpdateCheckMs"
+    /** 已加入下载队列的更新任务 ID，-1 表示没有进行中的下载 */
+    const val K_PENDING_UPDATE_ID = "pendingUpdateId"
+
     // ---- 统计 ----
     const val K_STATS_SWIPES = "stats_total_swipes"
     const val K_STATS_KEYWORDS = "stats_keyword_matches"
@@ -214,6 +220,19 @@ object Prefs {
     fun exited(ctx: Context): Boolean = sp(ctx).getBoolean(K_EXITED, false)
 
     fun setExited(ctx: Context, exited: Boolean) = update(ctx) { putBoolean(K_EXITED, exited) }
+
+    /** 自动更新检查节流（不触发无障碍服务配置热重载） */
+    fun lastUpdateCheckMs(ctx: Context): Long = sp(ctx).getLong(K_LAST_UPDATE_CHECK_MS, 0L)
+
+    fun setLastUpdateCheckMs(ctx: Context, ms: Long) {
+        sp(ctx).edit().putLong(K_LAST_UPDATE_CHECK_MS, ms).apply()
+    }
+
+    fun pendingUpdateId(ctx: Context): Long = sp(ctx).getLong(K_PENDING_UPDATE_ID, -1L)
+
+    fun setPendingUpdateId(ctx: Context, id: Long) {
+        sp(ctx).edit().putLong(K_PENDING_UPDATE_ID, id).apply()
+    }
 
     fun statsSwipes(ctx: Context): Int = sp(ctx).getInt(K_STATS_SWIPES, 0)
 

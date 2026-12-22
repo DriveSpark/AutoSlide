@@ -1,7 +1,11 @@
 package com.ttxz.autoslide.ui
 
 import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
@@ -22,6 +26,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -41,6 +46,7 @@ import com.ttxz.autoslide.core.MacroStep
 import com.ttxz.autoslide.core.OcrSelfTest
 import com.ttxz.autoslide.core.PauseMode
 import com.ttxz.autoslide.core.Prefs
+import com.ttxz.autoslide.core.UpdateManager
 import com.ttxz.autoslide.core.dpInt
 import com.ttxz.autoslide.service.A11yController
 import com.ttxz.autoslide.service.AppExit
@@ -105,6 +111,25 @@ class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
 
+    private var checkingUpdate = false
+
+    private val downloadCompleteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id != Prefs.pendingUpdateId(this@MainActivity)) return
+            when (UpdateManager.downloadStatus(this@MainActivity, id)) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    UpdateManager.clearPending(this@MainActivity)
+                    showInstallDialog()
+                }
+                DownloadManager.STATUS_FAILED -> {
+                    UpdateManager.clearPending(this@MainActivity)
+                    toastShort(getString(R.string.check_update_download_failed))
+                }
+            }
+        }
+    }
+
     private val exportLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
@@ -161,10 +186,25 @@ class MainActivity : AppCompatActivity() {
 
         if (!Prefs.termsAccepted(this)) {
             showTermsDialog()
-        } else if (Prefs.statusNotification(this)) {
-            // 已同意协议：进入即申请通知权限
-            ensureNotifPermission()
+        } else {
+            if (Prefs.statusNotification(this)) {
+                // 已同意协议：进入即申请通知权限
+                ensureNotifPermission()
+            }
+            maybeAutoCheckUpdate()
         }
+
+        ContextCompat.registerReceiver(
+            this,
+            downloadCompleteReceiver,
+            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(downloadCompleteReceiver) }
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -178,6 +218,8 @@ class MainActivity : AppCompatActivity() {
         if (Prefs.termsAccepted(this)) {
             if (Prefs.statusNotification(this)) StatusService.start(this) else StatusService.stop(this)
         }
+        // 若下载在界面关闭期间完成，回到前台时补一次安装提示
+        handlePendingDownload(quiet = true)
     }
 
     override fun onPause() {
@@ -711,6 +753,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_tutorial).setOnClickListener {
             startActivity(Intent(this, TutorialActivity::class.java))
         }
+        findViewById<View>(R.id.btn_check_update).setOnClickListener {
+            checkForUpdate(manual = true)
+        }
         findViewById<View>(R.id.btn_keepalive).setOnClickListener {
             OverlayDialogs.show(
                 this,
@@ -736,6 +781,143 @@ class MainActivity : AppCompatActivity() {
         AppExit.exit(this, reason = "settings")
         // 进程会在几百毫秒内结束；这里兜底把界面收起来，避免结束前还停在首页
         handler.postDelayed({ finishAffinity() }, 150)
+    }
+
+    // ------------------------------------------------------------------ 检查更新
+
+    /** 启动时自动检查，24 小时内最多请求一次 GitHub API，避免触发未认证限流 */
+    private fun maybeAutoCheckUpdate() {
+        val now = System.currentTimeMillis()
+        if (now - Prefs.lastUpdateCheckMs(this) < 24L * 60 * 60 * 1000) return
+        Prefs.setLastUpdateCheckMs(this, now)
+        checkForUpdate(manual = false)
+    }
+
+    private fun checkForUpdate(manual: Boolean) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        val btn = findViewById<TextView>(R.id.btn_check_update)
+        btn.isEnabled = false
+        btn.text = getString(R.string.check_update_checking)
+        lifecycleScope.launch {
+            try {
+                val info = UpdateManager.checkLatestRelease(versionCode(), versionName())
+                if (info == null) {
+                    if (manual) toastShort(getString(R.string.check_update_latest, versionName()))
+                } else {
+                    showUpdateDialog(info)
+                }
+            } catch (t: Throwable) {
+                // 自动检查失败保持静默，不打扰使用；手动检查才提示原因
+                if (manual) {
+                    toastShort(getString(R.string.check_update_failed, t.message ?: "unknown"))
+                }
+            } finally {
+                checkingUpdate = false
+                btn.isEnabled = true
+                btn.text = getString(R.string.check_update)
+            }
+        }
+    }
+
+    private fun showUpdateDialog(info: UpdateManager.ReleaseInfo) {
+        val tvNotes = TextView(this).apply {
+            text = buildString {
+                val notes = info.notes.trim()
+                if (notes.isNotEmpty()) {
+                    append(notes.take(2000))
+                    if (notes.length > 2000) append("\n…")
+                    append("\n\n")
+                }
+                if (info.apkSize > 0) {
+                    append(getString(R.string.check_update_size, UpdateManager.formatSize(info.apkSize)))
+                }
+            }.trim()
+            textSize = 14f
+            setPadding(dpInt(20f), dpInt(4f), dpInt(20f), dpInt(4f))
+        }
+        val scroll = ScrollView(this).apply {
+            val maxHeight = (resources.displayMetrics.heightPixels * 0.5f).toInt()
+                .coerceAtLeast(dpInt(180f))
+            addView(
+                tvNotes,
+                android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    maxHeight,
+                ),
+            )
+        }
+        OverlayDialogs.show(
+            this,
+            getString(R.string.check_update_found_title, info.versionName),
+            view = scroll,
+            positive = getString(R.string.check_update_download),
+            negative = getString(R.string.check_update_later),
+            onPositive = { startUpdateDownload(info) },
+        )
+    }
+
+    private fun startUpdateDownload(info: UpdateManager.ReleaseInfo) {
+        if (!canInstallUnknownApps()) {
+            toastShort(getString(R.string.check_update_unknown_source))
+            openUnknownAppsSettings()
+            return
+        }
+        toastShort(getString(R.string.check_update_downloading))
+        UpdateManager.enqueueDownload(this, info)
+    }
+
+    private fun handlePendingDownload(quiet: Boolean) {
+        val id = Prefs.pendingUpdateId(this)
+        if (id < 0) return
+        when (UpdateManager.downloadStatus(this, id)) {
+            DownloadManager.STATUS_SUCCESSFUL -> {
+                UpdateManager.clearPending(this)
+                showInstallDialog()
+            }
+            DownloadManager.STATUS_FAILED -> {
+                UpdateManager.clearPending(this)
+                if (!quiet) toastShort(getString(R.string.check_update_download_failed))
+            }
+        }
+    }
+
+    private fun showInstallDialog() {
+        OverlayDialogs.show(
+            this,
+            getString(R.string.app_name),
+            message = getString(R.string.check_update_install_ready),
+            positive = getString(R.string.check_update_install),
+            negative = getString(R.string.cancel),
+            onPositive = { promptInstall() },
+        )
+    }
+
+    private fun promptInstall() {
+        if (!canInstallUnknownApps()) {
+            toastShort(getString(R.string.check_update_unknown_source))
+            openUnknownAppsSettings()
+            return
+        }
+        val id = Prefs.pendingUpdateId(this)
+        if (!UpdateManager.installDownloaded(this, id)) {
+            toastShort(getString(R.string.check_update_open_downloads))
+            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+        }
+    }
+
+    private fun canInstallUnknownApps(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+
+    private fun openUnknownAppsSettings() {
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        }
     }
 
     private fun showTermsDialog() {
@@ -1157,6 +1339,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------ 杂项
+
+    private fun versionCode(): Int = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionCode
+    } catch (t: Throwable) {
+        0
+    }
 
     private fun versionName(): String = try {
         packageManager.getPackageInfo(packageName, 0).versionName ?: "?"

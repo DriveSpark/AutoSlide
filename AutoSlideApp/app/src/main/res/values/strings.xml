@@ -199,7 +199,7 @@
     <string name="macro_export_done">已导出到所选文件</string>
     <string name="macro_import_confirm">导入会覆盖当前全部设置与录制，确定继续？</string>
     <string name="about_terms_title">使用前请阅读</string>
-    <string name="about_terms_message">本应用通过无障碍服务执行滑动、点击与截图文字识别，仅用于减少重复的手工翻页操作。\n\n请自行确认在目标应用中的使用是否符合其用户协议；请勿用于刷量、抢购等违规场景。\n\n识别与自动化全部在手机本地完成，不联网、不上传任何屏幕内容。</string>
+    <string name="about_terms_message">本应用通过无障碍服务执行滑动、点击与截图文字识别，仅用于减少重复的手工翻页操作。\n\n请自行确认在目标应用中的使用是否符合其用户协议；请勿用于刷量、抢购等违规场景。\n\n滑动识别与自动化全部在手机本地完成；仅在「检查更新」时会访问 GitHub 获取版本信息，不上传任何屏幕内容。</string>
     <string name="about_terms_agree">同意并继续</string>
     <string name="about_terms_exit">退出</string>
 
@@ -248,4 +248,20 @@
     <string name="exit_app_progress">正在退出…</string>
     <string name="exit_a11y_restored">已自动恢复无障碍服务</string>
     <string name="exit_a11y_need_manual">上次为彻底退出已关闭无障碍服务，请重新开启后再使用</string>
+
+    <!-- 检查更新（GitHub Releases） -->
+    <string name="check_update">检查更新</string>
+    <string name="check_update_checking">正在检查更新…</string>
+    <string name="check_update_latest">已是最新版本（v%1$s）</string>
+    <string name="check_update_failed">检查更新失败：%1$s</string>
+    <string name="check_update_found_title">发现新版本 v%1$s</string>
+    <string name="check_update_download">下载安装</string>
+    <string name="check_update_later">以后再说</string>
+    <string name="check_update_downloading">正在下载新版本…</string>
+    <string name="check_update_download_failed">下载失败，请检查网络后重试</string>
+    <string name="check_update_install_ready">新版本已下载完成，是否安装？</string>
+    <string name="check_update_install">立即安装</string>
+    <string name="check_update_unknown_source">请允许本应用安装未知来源应用后再安装更新</string>
+    <string name="check_update_open_downloads">打开系统下载目录手动安装</string>
+    <string name="check_update_size">安装包大小：%1$s</string>
 </resources>

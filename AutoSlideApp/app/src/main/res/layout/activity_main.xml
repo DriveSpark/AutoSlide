@@ -1151,6 +1151,14 @@
                     android:textSize="14sp" />
 
                 <TextView
+                    android:id="@+id/btn_check_update"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:padding="8dp"
+                    android:text="@string/check_update"
+                    android:textSize="14sp" />
+
+                <TextView
                     android:id="@+id/btn_keepalive"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
