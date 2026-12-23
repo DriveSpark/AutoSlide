@@ -21,6 +21,7 @@ import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -113,16 +114,41 @@ class MainActivity : AppCompatActivity() {
 
     private var checkingUpdate = false
 
+    // ---- 更新下载 / 安装界面状态 ----
+    private var pendingUpdateInfo: UpdateManager.ReleaseInfo? = null
+    private var pendingInstallId: Long = -1L
+    private var updateProgressDialog: androidx.appcompat.app.AlertDialog? = null
+    private var updateProgressBar: ProgressBar? = null
+    private var updateProgressText: TextView? = null
+    private var updatePollingId: Long = -1L
+    private var installDialog: androidx.appcompat.app.AlertDialog? = null
+
+    private val updateProgressPoller = object : Runnable {
+        override fun run() = pollUpdateDownload()
+    }
+
+    /** 从「允许安装未知应用」系统设置页返回后自动继续下载或安装 */
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (canInstallUnknownApps()) {
+            resumeUnknownSourceAction()
+        } else {
+            toastShort(getString(R.string.check_update_unknown_source))
+        }
+    }
+
     private val downloadCompleteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
             if (id != Prefs.pendingUpdateId(this@MainActivity)) return
             when (UpdateManager.downloadStatus(this@MainActivity, id)) {
                 DownloadManager.STATUS_SUCCESSFUL -> {
-                    UpdateManager.clearPending(this@MainActivity)
-                    showInstallDialog()
+                    dismissUpdateProgress()
+                    showInstallDialog(id)
                 }
                 DownloadManager.STATUS_FAILED -> {
+                    dismissUpdateProgress()
                     UpdateManager.clearPending(this@MainActivity)
                     toastShort(getString(R.string.check_update_download_failed))
                 }
@@ -198,11 +224,12 @@ class MainActivity : AppCompatActivity() {
             this,
             downloadCompleteReceiver,
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
+            ContextCompat.RECEIVER_EXPORTED,
         )
     }
 
     override fun onDestroy() {
+        dismissUpdateProgress()
         runCatching { unregisterReceiver(downloadCompleteReceiver) }
         super.onDestroy()
     }
@@ -218,8 +245,12 @@ class MainActivity : AppCompatActivity() {
         if (Prefs.termsAccepted(this)) {
             if (Prefs.statusNotification(this)) StatusService.start(this) else StatusService.stop(this)
         }
-        // 若下载在界面关闭期间完成，回到前台时补一次安装提示
-        handlePendingDownload(quiet = true)
+        // 从「允许安装未知应用」设置页返回后自动继续下载 / 安装
+        resumeUnknownSourceActionIfAllowed()
+        if (pendingUpdateInfo == null && pendingInstallId < 0) {
+            // 补一次下载状态检查：已完成则提示安装，下载中则恢复进度弹窗
+            handlePendingDownload(quiet = true)
+        }
     }
 
     override fun onPause() {
@@ -861,48 +892,233 @@ class MainActivity : AppCompatActivity() {
 
     private fun startUpdateDownload(info: UpdateManager.ReleaseInfo) {
         if (!canInstallUnknownApps()) {
-            toastShort(getString(R.string.check_update_unknown_source))
-            openUnknownAppsSettings()
+            pendingUpdateInfo = info
+            pendingInstallId = -1L
+            showUnknownSourceDialog()
+            return
+        }
+        beginUpdateDownload(info)
+    }
+
+    private fun showUnknownSourceDialog() {
+        OverlayDialogs.show(
+            this,
+            getString(R.string.check_update_need_permission_title),
+            message = getString(R.string.check_update_need_permission_message),
+            positive = getString(R.string.check_update_go_settings),
+            negative = getString(R.string.cancel),
+            onPositive = { openUnknownAppsSettings() },
+        )
+    }
+
+    /** 从系统设置页回到前台时：若已授权，自动继续之前被权限拦下的下载 / 安装 */
+    private fun resumeUnknownSourceActionIfAllowed() {
+        if (!canInstallUnknownApps()) return
+        if (pendingUpdateInfo != null || pendingInstallId >= 0) {
+            resumeUnknownSourceAction()
+        }
+    }
+
+    private fun resumeUnknownSourceAction() {
+        if (!canInstallUnknownApps()) return
+        val info = pendingUpdateInfo
+        if (info != null) {
+            pendingUpdateInfo = null
+            beginUpdateDownload(info)
+            return
+        }
+        val id = pendingInstallId
+        if (id >= 0) {
+            pendingInstallId = -1L
+            launchInstaller(id)
+        }
+    }
+
+    private fun beginUpdateDownload(info: UpdateManager.ReleaseInfo) {
+        val id = try {
+            UpdateManager.enqueueDownload(this, info)
+        } catch (t: Throwable) {
+            android.util.Log.w("AutoSlideUpdate", "enqueue download failed", t)
+            UpdateManager.clearPending(this)
+            toastShort(getString(R.string.check_update_download_failed))
             return
         }
         toastShort(getString(R.string.check_update_downloading))
-        UpdateManager.enqueueDownload(this, info)
+        showUpdateProgress(id)
+    }
+
+    /** 下载进度弹窗：不依赖通知栏，App 在前台时能明确看到进度 / 取消 / 完成后安装 */
+    private fun showUpdateProgress(id: Long) {
+        if (isFinishing || isDestroyed) return
+        if (updateProgressDialog?.isShowing == true && updatePollingId == id) return
+        dismissUpdateProgress()
+        val pad = dpInt(20f)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dpInt(12f), pad, dpInt(4f))
+        }
+        val tv = TextView(this).apply {
+            text = getString(R.string.check_update_downloading)
+            textSize = 14f
+        }
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = true
+        }
+        container.addView(tv)
+        container.addView(
+            pb,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dpInt(10f) },
+        )
+        val dialog = OverlayDialogs.show(
+            this,
+            getString(R.string.check_update_downloading_title),
+            view = container,
+            positive = getString(R.string.check_update_download_background),
+            negative = getString(R.string.check_update_cancel_download),
+        )
+        dialog.setCancelable(false)
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+            UpdateManager.cancelDownload(this, id)
+            dismissUpdateProgress()
+            toastShort(getString(R.string.check_update_cancelled))
+        }
+        dialog.setOnDismissListener {
+            if (updateProgressDialog === dialog) {
+                handleProgressDialogDismissed()
+            }
+        }
+        updateProgressDialog = dialog
+        updateProgressBar = pb
+        updateProgressText = tv
+        updatePollingId = id
+        pollUpdateDownload()
+    }
+
+    private fun handleProgressDialogDismissed() {
+        handler.removeCallbacks(updateProgressPoller)
+        updatePollingId = -1L
+        updateProgressDialog = null
+        updateProgressBar = null
+        updateProgressText = null
+    }
+
+    private fun dismissUpdateProgress() {
+        val d = updateProgressDialog
+        handleProgressDialogDismissed()
+        if (d != null) runCatching { d.dismiss() }
+    }
+
+    private fun pollUpdateDownload() {
+        val id = updatePollingId
+        if (id < 0) return
+        val p = try {
+            UpdateManager.queryDownload(this, id)
+        } catch (_: Throwable) {
+            null
+        }
+        if (p == null) {
+            dismissUpdateProgress()
+            UpdateManager.clearPending(this)
+            toastShort(getString(R.string.check_update_download_failed))
+            return
+        }
+        when (p.status) {
+            DownloadManager.STATUS_SUCCESSFUL -> {
+                dismissUpdateProgress()
+                showInstallDialog(id)
+            }
+
+            DownloadManager.STATUS_FAILED -> {
+                dismissUpdateProgress()
+                UpdateManager.clearPending(this)
+                toastShort(getString(R.string.check_update_download_failed))
+            }
+
+            else -> {
+                val done = p.downloaded.coerceAtLeast(0L)
+                if (p.total > 0) {
+                    val pct = ((done * 100L) / p.total).toInt().coerceIn(0, 100)
+                    updateProgressBar?.isIndeterminate = false
+                    updateProgressBar?.progress = pct
+                    updateProgressText?.text = getString(
+                        R.string.check_update_download_progress,
+                        UpdateManager.formatSize(done),
+                        UpdateManager.formatSize(p.total),
+                        pct,
+                    )
+                } else {
+                    updateProgressBar?.isIndeterminate = true
+                    updateProgressText?.text = if (done > 0) {
+                        getString(R.string.check_update_download_unknown_size, UpdateManager.formatSize(done))
+                    } else {
+                        getString(R.string.check_update_downloading)
+                    }
+                }
+                handler.postDelayed(updateProgressPoller, 300L)
+            }
+        }
     }
 
     private fun handlePendingDownload(quiet: Boolean) {
         val id = Prefs.pendingUpdateId(this)
         if (id < 0) return
-        when (UpdateManager.downloadStatus(this, id)) {
-            DownloadManager.STATUS_SUCCESSFUL -> {
-                UpdateManager.clearPending(this)
-                showInstallDialog()
-            }
+        val p = try {
+            UpdateManager.queryDownload(this, id)
+        } catch (_: Throwable) {
+            null
+        }
+        if (p == null) {
+            UpdateManager.clearPending(this)
+            if (!quiet) toastShort(getString(R.string.check_update_download_failed))
+            return
+        }
+        when (p.status) {
+            DownloadManager.STATUS_SUCCESSFUL -> showInstallDialog(id)
             DownloadManager.STATUS_FAILED -> {
                 UpdateManager.clearPending(this)
                 if (!quiet) toastShort(getString(R.string.check_update_download_failed))
             }
+
+            else -> showUpdateProgress(id)
         }
     }
 
-    private fun showInstallDialog() {
-        OverlayDialogs.show(
+    private fun showInstallDialog(id: Long) {
+        if (isFinishing || isDestroyed) return
+        if (installDialog?.isShowing == true) return
+        val dialog = OverlayDialogs.show(
             this,
             getString(R.string.app_name),
             message = getString(R.string.check_update_install_ready),
             positive = getString(R.string.check_update_install),
             negative = getString(R.string.cancel),
-            onPositive = { promptInstall() },
+            onPositive = { promptInstall(id) },
         )
+        installDialog = dialog
+        dialog.setOnDismissListener {
+            if (installDialog === dialog) installDialog = null
+        }
     }
 
-    private fun promptInstall() {
+    private fun promptInstall(id: Long) {
         if (!canInstallUnknownApps()) {
-            toastShort(getString(R.string.check_update_unknown_source))
-            openUnknownAppsSettings()
+            pendingInstallId = id
+            pendingUpdateInfo = null
+            showUnknownSourceDialog()
             return
         }
-        val id = Prefs.pendingUpdateId(this)
-        if (!UpdateManager.installDownloaded(this, id)) {
+        launchInstaller(id)
+    }
+
+    private fun launchInstaller(id: Long) {
+        if (UpdateManager.installDownloaded(this, id)) {
+            // 安装器已拉起，清掉待安装标记；用户取消安装也不会反复弹窗
+            UpdateManager.clearPending(this)
+        } else {
             toastShort(getString(R.string.check_update_open_downloads))
             runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
         }
@@ -912,14 +1128,19 @@ class MainActivity : AppCompatActivity() {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
 
     private fun openUnknownAppsSettings() {
-        runCatching {
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:$packageName"),
-                ),
-            )
+        val pkgUri = Uri.parse("package:$packageName")
+        val intents = listOf(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri),
+        )
+        for (intent in intents) {
+            try {
+                unknownSourcesLauncher.launch(intent)
+                return
+            } catch (_: Throwable) {
+            }
         }
+        toastShort(getString(R.string.check_update_settings_unavailable))
     }
 
     private fun showTermsDialog() {

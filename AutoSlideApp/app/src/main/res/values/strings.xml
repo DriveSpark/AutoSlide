@@ -264,4 +264,14 @@
     <string name="check_update_unknown_source">请允许本应用安装未知来源应用后再安装更新</string>
     <string name="check_update_open_downloads">打开系统下载目录手动安装</string>
     <string name="check_update_size">安装包大小：%1$s</string>
+    <string name="check_update_downloading_title">正在下载新版本</string>
+    <string name="check_update_download_progress">已下载 %1$s / %2$s（%3$d%%）</string>
+    <string name="check_update_download_unknown_size">已下载 %1$s</string>
+    <string name="check_update_cancel_download">取消下载</string>
+    <string name="check_update_download_background">后台下载</string>
+    <string name="check_update_cancelled">已取消下载</string>
+    <string name="check_update_need_permission_title">需要允许安装应用</string>
+    <string name="check_update_need_permission_message">系统需要你允许「自动滑屏助手」安装未知来源应用，授权后会自动继续。</string>
+    <string name="check_update_go_settings">去开启</string>
+    <string name="check_update_settings_unavailable">无法打开系统设置，请在系统设置中手动允许本应用安装未知应用</string>
 </resources>

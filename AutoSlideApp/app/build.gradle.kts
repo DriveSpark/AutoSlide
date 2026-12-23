@@ -7,8 +7,8 @@ plugins {
 
 // ---------------------------------------------------------------- 版本号（单点定义）
 // 改版本只改这两行：APK 文件名、AndroidManifest 里的版本都取自这里。
-val appVersionCode = 111
-val appVersionName = "1.0.11"
+val appVersionCode = 112
+val appVersionName = "1.0.12"
 
 // ---------------------------------------------------------------- 正式签名
 // 密码等敏感信息不放这里：存放在 AutoSlideApp/keystore.properties（已在 .gitignore 排除）。

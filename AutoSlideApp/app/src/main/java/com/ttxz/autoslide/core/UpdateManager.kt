@@ -138,38 +138,72 @@ object UpdateManager {
         return id
     }
 
-    /** 查询下载状态：SUCCESS / FAILED / PENDING / RUNNING / PAUSED / 或 -1（未找到） */
-    fun downloadStatus(ctx: Context, id: Long): Int {
-        if (id < 0) return -1
-        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val cursor = dm.query(DownloadManager.Query().setFilterById(id)) ?: return -1
+    data class DownloadProgress(
+        val status: Int,
+        val downloaded: Long,
+        val total: Long,
+    )
+
+    /** 查询下载状态与进度；找不到任务时返回 null。 */
+    fun queryDownload(ctx: Context, id: Long): DownloadProgress? {
+        if (id < 0) return null
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return null
+        val cursor = dm.query(DownloadManager.Query().setFilterById(id)) ?: return null
         return cursor.use {
-            if (!it.moveToFirst()) return -1
-            it.getInt(it.getColumnIndex(DownloadManager.COLUMN_STATUS))
+            if (!it.moveToFirst()) return null
+            val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val downloaded = it.getLong(
+                it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
+            ).coerceAtLeast(0L)
+            val total = it.getLong(
+                it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES),
+            )
+            DownloadProgress(status, downloaded, total)
         }
+    }
+
+    /** 查询下载状态：SUCCESS / FAILED / PENDING / RUNNING / PAUSED / 或 -1（未找到） */
+    fun downloadStatus(ctx: Context, id: Long): Int = queryDownload(ctx, id)?.status ?: -1
+
+    /** 取消下载并清除待处理任务。 */
+    fun cancelDownload(ctx: Context, id: Long) {
+        if (id >= 0) {
+            runCatching {
+                val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.remove(id)
+            }
+        }
+        clearPending(ctx)
     }
 
     /** 调起系统安装器；DownloadManager 提供的 content:// URI 已带临时读取授权。 */
     fun installDownloaded(ctx: Context, id: Long): Boolean {
-        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        if (id < 0) return false
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return false
         val uri = dm.getUriForDownloadedFile(id) ?: return false
-        return try {
-            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val mime = "application/vnd.android.package-archive"
+        // 新系统优先 ACTION_VIEW，旧接口 ACTION_INSTALL_PACKAGE 作为兜底
+        val intents = listOf(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime),
+            Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri, mime),
+        )
+        for (intent in intents) {
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                ctx.startActivity(intent)
+                return true
+            } catch (_: Throwable) {
             }
-            ctx.startActivity(intent)
-            true
-        } catch (_: Throwable) {
-            false
         }
+        return false
     }
 
     fun clearPending(ctx: Context) = Prefs.setPendingUpdateId(ctx, -1L)
 
     fun formatSize(bytes: Long): String = when {
         bytes >= 1024L * 1024L -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
-        bytes > 0 -> String.format("%d KB", bytes / 1024L)
+        bytes >= 1024L -> String.format("%d KB", bytes / 1024L)
+        bytes > 0 -> String.format("%d B", bytes)
         else -> "-"
     }
 
