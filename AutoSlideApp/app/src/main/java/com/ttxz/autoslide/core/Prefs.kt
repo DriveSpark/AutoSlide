@@ -68,6 +68,13 @@ object Prefs {
     const val K_LAST_UPDATE_CHECK_MS = "lastUpdateCheckMs"
     /** 已加入下载队列的更新任务 ID，-1 表示没有进行中的下载 */
     const val K_PENDING_UPDATE_ID = "pendingUpdateId"
+    /** 上次选中的更新源（GitHub / Gitee），两边测速接近时优先沿用 */
+    const val K_UPDATE_PREFERRED_SOURCE = "updatePreferredSource"
+    /** 当前下载任务的备用源信息，主源失败时自动切换重试 */
+    const val K_PENDING_UPDATE_FALLBACK_URL = "pendingUpdateFallbackUrl"
+    const val K_PENDING_UPDATE_FALLBACK_SOURCE = "pendingUpdateFallbackSource"
+    const val K_PENDING_UPDATE_FALLBACK_NAME = "pendingUpdateFallbackName"
+    const val K_PENDING_UPDATE_FALLBACK_VERSION = "pendingUpdateFallbackVersion"
 
     // ---- 运行意愿（无障碍服务被系统重启/重连后自动恢复滑动）----
     /** 用户最后一次是「开始」（true）还是「停止」（false）；仅用户主动停止/暂停/兜底停手才清零 */
@@ -236,6 +243,54 @@ object Prefs {
 
     fun setPendingUpdateId(ctx: Context, id: Long) {
         sp(ctx).edit().putLong(K_PENDING_UPDATE_ID, id).apply()
+    }
+
+    fun preferredUpdateSource(ctx: Context): String =
+        sp(ctx).getString(K_UPDATE_PREFERRED_SOURCE, "").orEmpty()
+
+    fun setPreferredUpdateSource(ctx: Context, source: String) {
+        if (source.isBlank()) return
+        sp(ctx).edit().putString(K_UPDATE_PREFERRED_SOURCE, source).apply()
+    }
+
+    fun pendingUpdateFallbackUrl(ctx: Context): String =
+        sp(ctx).getString(K_PENDING_UPDATE_FALLBACK_URL, "").orEmpty()
+
+    fun pendingUpdateFallbackSource(ctx: Context): String =
+        sp(ctx).getString(K_PENDING_UPDATE_FALLBACK_SOURCE, "").orEmpty()
+
+    fun pendingUpdateFallbackName(ctx: Context): String =
+        sp(ctx).getString(K_PENDING_UPDATE_FALLBACK_NAME, "").orEmpty()
+
+    fun pendingUpdateFallbackVersionName(ctx: Context): String =
+        sp(ctx).getString(K_PENDING_UPDATE_FALLBACK_VERSION, "").orEmpty()
+
+    fun setPendingUpdateFallback(
+        ctx: Context,
+        url: String,
+        source: String,
+        name: String,
+        versionName: String,
+    ) {
+        if (url.isBlank()) {
+            clearPendingUpdateFallback(ctx)
+            return
+        }
+        sp(ctx).edit()
+            .putString(K_PENDING_UPDATE_FALLBACK_URL, url)
+            .putString(K_PENDING_UPDATE_FALLBACK_SOURCE, source)
+            .putString(K_PENDING_UPDATE_FALLBACK_NAME, name)
+            .putString(K_PENDING_UPDATE_FALLBACK_VERSION, versionName)
+            .apply()
+    }
+
+    fun clearPendingUpdateFallback(ctx: Context) {
+        sp(ctx).edit()
+            .remove(K_PENDING_UPDATE_FALLBACK_URL)
+            .remove(K_PENDING_UPDATE_FALLBACK_SOURCE)
+            .remove(K_PENDING_UPDATE_FALLBACK_NAME)
+            .remove(K_PENDING_UPDATE_FALLBACK_VERSION)
+            .apply()
     }
 
     /** 无障碍服务重连 / 进程重建后是否应自动恢复滑动（不触发配置热重载） */

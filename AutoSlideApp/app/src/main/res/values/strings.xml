@@ -275,4 +275,6 @@
     <string name="check_update_go_settings">去开启</string>
     <string name="check_update_settings_unavailable">无法打开系统设置，请在系统设置中手动允许本应用安装未知应用</string>
     <string name="check_update_source">下载源：%1$s</string>
+    <string name="check_update_source_speed">（实测约 %1$s）</string>
+    <string name="check_update_switch_source">当前下载源失败，已自动切换到 %1$s 重试</string>
 </resources>

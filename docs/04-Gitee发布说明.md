@@ -15,13 +15,17 @@ private const val GITEE_REPO = "DriveSpark/AutoSlide"
 
 ## 2. 选择更新源的规则
 
-检查更新时会**并发**请求两边接口（连接超时 5 秒 / 读取超时 6 秒）：
+检查更新时会**并发**请求两边接口（连接超时 4 秒 / 读取超时 5 秒）。两边都有新版本时，不会只看接口谁先返回，而是对**实际 APK 下载地址**并发做小流量测速：
 
 1. 只有一边成功：直接使用成功的一边；
-2. 两边都成功但版本不同：取版本号更高的一边（避免 Gitee 同步滞后漏掉新版）；
-3. 两边都成功且版本相同：取响应更快的一边（国内通常 Gitee，海外通常 GitHub）；
-4. 两边都失败：提示失败原因（同时带上 GitHub 和 Gitee 的错误）；
-5. 通知/更新弹窗会显示本次命中的「下载源：Gitee / GitHub」。
+2. 两边都成功、版本不同：优先版本号更高的一边（避免 Gitee 同步滞后漏掉新版）；但如果高版本那边 APK 测速不可用，则回退到另一边；
+3. 两边都成功且版本相同：取 APK 实测下载速度更快的一边（国内通常 Gitee，海外通常 GitHub）；若两边测速差距在 15% 以内，优先沿用上次使用的源，避免网络抖动导致来回切换；
+4. 测速方式：对 APK 下载地址发 GET 请求，最多读取前 128KB（超时上限约 3 秒），统计含首字节延迟的有效吞吐；Gitee 附件地址若忽略 Range 返回完整文件，读满 128KB 就主动断开；
+5. 两边都失败：提示失败原因（同时带上 GitHub 和 Gitee 的错误）；
+6. 下载阶段仍用系统 DownloadManager；主下载源失败时自动切到另一边的备用源重试一次，再失败才提示下载失败；
+7. 更新弹窗会显示本次命中的「下载源：Gitee / GitHub（实测约 xx MB/s）」。
+
+> 这种「小流量 Range 探测 + 失败自动切换 + 记住上次可用源」是多 CDN 客户端的常见做法；真正的下载速度受当前网络、CDN 节点和运营商影响，只能测一个近似值，所以仍保留下载失败回退。
 
 ### 接口差异（重要）
 
@@ -51,9 +55,9 @@ git push gitee --tags
 
 Gitee 仓库页 → 「发行版」→「新建发行版」：
 
-1. 标签选择已推送的 tag（如 `v1.0.14`）；
+1. 标签选择已推送的 tag（如 `v1.0.15`）；
 2. 标题、说明填版本更新内容；
-3. 在「附件」里上传 `dist/AutoSlide-v1.0.14-b114-release.apk`。
+3. 在「附件」里上传 `dist/AutoSlide-v1.0.15-b115-release.apk`。
 
 ### 方式 B：命令行 / PowerShell（API）
 
@@ -61,8 +65,8 @@ Gitee 仓库页 → 「发行版」→「新建发行版」：
 $env:GITEE_TOKEN = "你的Gitee私人令牌"
 $owner = "你的Gitee用户名"
 $repo  = "AutoSlide"
-$tag   = "v1.0.14"
-$apk   = "E:\05.workspace\TTXZ\AutoSlide\dist\AutoSlide-v1.0.14-b114-release.apk"
+$tag   = "v1.0.15"
+$apk   = "E:\05.workspace\TTXZ\AutoSlide\dist\AutoSlide-v1.0.15-b115-release.apk"
 
 # 1) 创建 Release（返回 JSON 里的 id 就是 release_id）
 $release = Invoke-RestMethod -Method Post `
@@ -97,7 +101,7 @@ curl.exe "https://gitee.com/api/v5/repos/你的Gitee用户名/AutoSlide/releases
 1. 构建 APK（`:app:distAll`）；
 2. GitHub 创建 Release 并上传 APK（现有流程）；
 3. Gitee 推送 tag，创建 Release 并上传同一个 APK 附件；
-4. 在只连国内网络 / 只连海外网络的设备上分别点「检查更新」，弹窗里应分别显示 `下载源：Gitee` / `下载源：GitHub`。
+4. 在只连国内网络 / 只连海外网络的设备上分别点「检查更新」，弹窗会显示实际选中的下载源和实测速度；可以通过日志 `AutoSlideUpdate` 查看两边测速结果。
 
 ## 6. 注意
 

@@ -5,31 +5,37 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.util.Log
 import com.ttxz.autoslide.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 
 /**
  * 检查更新：同时读取 GitHub Releases 与 Gitee Releases 的公开接口，不上传任何本地数据。
  *
- * 两路并发请求，按网络情况自动选择：
- *  - 只有一边可用（另一边超时/4xx/5xx）→ 直接用可用的一边；
- *  - 两边都可用但版本不同 → 取版本号更高的一边（避免 Gitee 同步滞后漏掉新版）；
- *  - 两边都可用且版本相同 → 取响应更快的一边（国内通常 Gitee，海外通常 GitHub）。
+ * 选源流程：
+ *  1. 并发请求两边 Release 元数据（连接 4s / 读取 5s）；
+ *  2. 两边都有新版本时，对**实际 APK 下载地址**并发做小流量测速：GET 读取前 128KB（最长 3s），
+ *     不再用 API 响应速度去猜下载速度；
+ *  3. 版本不同时优先更高版本（前提是该源 APK 测速可用，否则回退另一边）；
+ *     版本相同时选实测更快的源；若两边测速差距在 15% 以内，优先沿用上次使用的源，避免来回抖动；
+ *  4. 下载阶段使用系统 DownloadManager，主源失败时自动切到备用源重试一次。
  *
- * Gitee Release 的 APK 上传在「附件（attach_files）」里，\`assets\` 里通常只有源码压缩包，
- * 因此拿到 release id 后还要查询一次 attach_files。
- *
- * 版本判断优先取 Release 附件名里的 \`-b<versionCode>-release.apk\`，
+ * 版本判断优先取 Release 附件名里的 `-b<versionCode>-release.apk`，
  * 这样和本项目的版本号定义（app/build.gradle.kts）完全一致；
  * 若将来附件命名变化，则回退为对比语义化版本号（versionName）。
  */
 object UpdateManager {
+
+    private const val TAG = "AutoSlideUpdate"
 
     // 发行仓库：如果 Gitee 用户名和 GitHub 不一致，只改这一行即可
     private const val GITHUB_REPO = "DriveSpark/AutoSlide"
@@ -44,8 +50,16 @@ object UpdateManager {
     private const val GITEE_WEB =
         "https://gitee.com/$GITEE_REPO"
 
-    private const val CONNECT_TIMEOUT_MS = 5_000
-    private const val READ_TIMEOUT_MS = 6_000
+    private const val CONNECT_TIMEOUT_MS = 4_000
+    private const val READ_TIMEOUT_MS = 5_000
+
+    // ---- APK 下载测速参数 ----
+    private const val PROBE_BYTES = 128 * 1024
+    private const val PROBE_CONNECT_TIMEOUT_MS = 2_500
+    private const val PROBE_READ_TIMEOUT_MS = 2_500
+    private const val PROBE_MAX_MS = 3_000L
+    /** 两个源测速差距不超过 15% 时沿用上次使用的源，避免网络抖动导致源反复切换 */
+    private const val SAME_SOURCE_TOLERANCE_PERCENT = 15L
 
     private val VERSION_CODE_IN_NAME = Regex("-b(\\d+)-release\\.apk$", RegexOption.IGNORE_CASE)
     private val VERSION_NAME_IN_NAME = Regex("-v([0-9]+(?:\\.[0-9]+)*)-", RegexOption.IGNORE_CASE)
@@ -59,9 +73,18 @@ object UpdateManager {
         val apkName: String,
         val apkSize: Long,
         val releaseUrl: String,
-        /** 命中的更新源：\`GitHub\` 或 \`Gitee\` */
+        /** 命中的更新源：`GitHub` 或 `Gitee` */
         val source: String,
+        /** 实测下载速度文案，例如 `1.2 MB/s`；单源未探测时为空 */
+        val speedText: String? = null,
+        /** 备用源：当前下载源失败时自动切换重试 */
+        val fallbackSource: String? = null,
+        val fallbackApkUrl: String? = null,
+        val fallbackApkName: String? = null,
+        val fallbackVersionName: String? = null,
     )
+
+    data class RetryResult(val id: Long, val source: String)
 
     class UpdateException(message: String) : Exception(message)
 
@@ -77,16 +100,30 @@ object UpdateManager {
     )
 
     private data class Candidate(
-        val source: String,
         val info: ReleaseInfo,
         val elapsedMs: Long,
     )
 
+    private data class ProbeResult(
+        val ok: Boolean,
+        val bytes: Long,
+        val elapsedMs: Long,
+        val bytesPerSec: Long,
+        val error: String? = null,
+    )
+
+    private data class Scored(
+        val candidate: Candidate,
+        val probe: ProbeResult,
+    )
+
     /** 在主线程之外并发请求 GitHub / Gitee；没有新版本时返回 null。 */
     suspend fun checkLatestRelease(
+        ctx: Context,
         currentVersionCode: Int,
         currentVersionName: String,
     ): ReleaseInfo? = withContext(Dispatchers.IO) {
+        val preferredSource = Prefs.preferredUpdateSource(ctx)
         val githubDeferred = async {
             runCatching { fetchGitHub(currentVersionCode, currentVersionName) }
         }
@@ -96,38 +133,183 @@ object UpdateManager {
         val githubResult = githubDeferred.await()
         val giteeResult = giteeDeferred.await()
 
-        val outcomes = listOfNotNull(githubResult.getOrNull(), giteeResult.getOrNull())
-        if (outcomes.isEmpty()) {
+        val githubOut = githubResult.getOrNull()
+        val giteeOut = giteeResult.getOrNull()
+        if (githubOut == null && giteeOut == null) {
             val githubError = githubResult.exceptionOrNull()?.message ?: "未知错误"
             val giteeError = giteeResult.exceptionOrNull()?.message ?: "未知错误"
             throw UpdateException("GitHub: $githubError；Gitee: $giteeError")
         }
 
         val candidates = buildList {
-            githubResult.getOrNull()?.let { out ->
-                out.info?.let { add(Candidate("GitHub", it, out.elapsedMs)) }
-            }
-            giteeResult.getOrNull()?.let { out ->
-                out.info?.let { add(Candidate("Gitee", it, out.elapsedMs)) }
-            }
+            githubOut?.info?.let { add(Candidate(it, githubOut.elapsedMs)) }
+            giteeOut?.info?.let { add(Candidate(it, giteeOut.elapsedMs)) }
         }
         if (candidates.isEmpty()) return@withContext null
+        if (candidates.size == 1) return@withContext candidates[0].info
 
-        // 版本号高者优先；版本相同时选响应更快的源（国内通常 Gitee 更快）
-        val chosen = candidates.reduce { best, cur ->
+        chooseWithProbe(ctx, candidates, currentVersionName, preferredSource)
+    }
+
+    /** 两边都有新版本：对实际 APK 地址并发测速后再决定用哪个源。 */
+    private suspend fun chooseWithProbe(
+        ctx: Context,
+        candidates: List<Candidate>,
+        currentVersionName: String,
+        preferredSource: String,
+    ): ReleaseInfo {
+        val userAgent = "AutoSlide/$currentVersionName"
+        val probes = coroutineScope {
+            candidates
+                .map { c -> async { probeApk(c.info.source, c.info.apkUrl, userAgent) } }
+                .awaitAll()
+        }
+        val scored = candidates.mapIndexed { i, c -> Scored(c, probes[i]) }
+        val a = scored[0]
+        val b = scored[1]
+
+        val chosen = if (!sameReleaseVersion(a.candidate.info, b.candidate.info)) {
+            val newer = if (isNewerRelease(a.candidate.info, b.candidate.info)) a else b
+            val older = if (newer === a) b else a
             when {
-                isNewerRelease(cur.info, best.info) -> cur
-                isNewerRelease(best.info, cur.info) -> best
-                cur.elapsedMs < best.elapsedMs -> cur
-                else -> best
+                newer.probe.ok -> newer
+                older.probe.ok -> {
+                    Log.i(
+                        TAG,
+                        "最新版本 V${newer.candidate.info.versionName} 测速不可用，回退到 V${older.candidate.info.versionName}",
+                    )
+                    older
+                }
+                else -> pickByPreferenceOrLatency(listOf(a, b), preferredSource)
+            }
+        } else {
+            val usable = listOf(a, b).filter { it.probe.ok }
+            when (usable.size) {
+                2 -> {
+                    val sorted = usable.sortedByDescending { it.probe.bytesPerSec }
+                    val best = sorted[0]
+                    val second = sorted[1]
+                    val withinTolerance = second.probe.bytesPerSec * 100L >=
+                        best.probe.bytesPerSec * (100L - SAME_SOURCE_TOLERANCE_PERCENT)
+                    if (withinTolerance && preferredSource == second.candidate.info.source) {
+                        second
+                    } else {
+                        best
+                    }
+                }
+                1 -> usable[0]
+                else -> pickByPreferenceOrLatency(listOf(a, b), preferredSource)
             }
         }
-        android.util.Log.i(
-            "AutoSlideUpdate",
-            "检查更新：候选=" + candidates.joinToString { "${it.source}(v${it.info.versionName}/${it.elapsedMs}ms)" } +
-                " -> 选择 ${chosen.source}",
+
+        val other = if (chosen === a) b else a
+        val base = chosen.candidate.info
+        val speedText = if (chosen.probe.ok && chosen.probe.bytesPerSec > 0) {
+            formatSpeed(chosen.probe.bytesPerSec)
+        } else {
+            null
+        }
+        Log.i(
+            TAG,
+            "检查更新：" + scored.joinToString { s ->
+                "${s.candidate.info.source}(v${s.candidate.info.versionName}, " +
+                    "api=${s.candidate.elapsedMs}ms, 测速=" +
+                    (if (s.probe.ok) "${s.probe.bytes}B/${s.probe.elapsedMs}ms=${formatSpeed(s.probe.bytesPerSec)}"
+                    else "失败(${s.probe.error ?: "unknown"})") + ")"
+            } + " -> 选择 ${base.source}" + (speedText?.let { "（$it）" } ?: ""),
         )
-        chosen.info
+
+        return base.copy(
+            speedText = speedText,
+            fallbackSource = other.candidate.info.source,
+            fallbackApkUrl = other.candidate.info.apkUrl,
+            fallbackApkName = other.candidate.info.apkName,
+            fallbackVersionName = other.candidate.info.versionName,
+        )
+    }
+
+    private fun pickByPreferenceOrLatency(items: List<Scored>, preferredSource: String): Scored =
+        items.firstOrNull { it.candidate.info.source == preferredSource }
+            ?: items.minByOrNull { it.candidate.elapsedMs }
+            ?: items[0]
+
+    /**
+     * 对 APK 真实下载地址测速：请求前 128KB，统计含 TTFB 的有效吞吐。
+     * Gitee 附件地址可能忽略 Range 返回完整 200 响应，这里读满 128KB 就主动断开，避免下载整包。
+     */
+    private fun probeApk(source: String, url: String, userAgent: String): ProbeResult {
+        val startedNs = System.nanoTime()
+        var conn: HttpURLConnection? = null
+        var bytes = 0L
+        var httpOk = false
+        var error: String? = null
+        try {
+            var current = URL(url)
+            var redirects = 0
+            while (true) {
+                val c = current.openConnection() as HttpURLConnection
+                conn = c
+                c.connectTimeout = PROBE_CONNECT_TIMEOUT_MS
+                c.readTimeout = PROBE_READ_TIMEOUT_MS
+                c.instanceFollowRedirects = false
+                c.requestMethod = "GET"
+                c.setRequestProperty("Range", "bytes=0-${PROBE_BYTES - 1}")
+                c.setRequestProperty("Accept-Encoding", "identity")
+                c.setRequestProperty("User-Agent", userAgent)
+                c.setRequestProperty("Cache-Control", "no-cache")
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    conn = null
+                    if (loc.isNullOrBlank() || redirects >= 5) throw UpdateException("重定向异常")
+                    redirects += 1
+                    current = URL(current, loc)
+                    continue
+                }
+                if (code !in 200..299) throw UpdateException("HTTP $code")
+                val contentType = c.contentType.orEmpty().lowercase()
+                if (contentType.contains("text/html")) throw UpdateException("返回网页而非安装包")
+                httpOk = true
+                val input = c.inputStream
+                try {
+                    val buf = ByteArray(16 * 1024)
+                    while (bytes < PROBE_BYTES) {
+                        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                        if (elapsedMs >= PROBE_MAX_MS) break
+                        val want = minOf(buf.size.toLong(), PROBE_BYTES - bytes).toInt()
+                        val n = try {
+                            input.read(buf, 0, want)
+                        } catch (_: SocketTimeoutException) {
+                            break
+                        }
+                        if (n <= 0) break
+                        bytes += n
+                    }
+                } finally {
+                    runCatching { input.close() }
+                }
+                break
+            }
+        } catch (t: Throwable) {
+            error = t.message ?: t.javaClass.simpleName
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+        val elapsedNs = (System.nanoTime() - startedNs).coerceAtLeast(1L)
+        val elapsedMs = (elapsedNs / 1_000_000L).coerceAtLeast(1L)
+        val bytesPerSec = bytes * 1_000_000_000L / elapsedNs
+        val ok = httpOk && bytes > 0L
+        val result = ProbeResult(ok, bytes, elapsedMs, bytesPerSec, error)
+        Log.i(
+            TAG,
+            if (ok) {
+                "测速 $source：${result.bytes}B/${result.elapsedMs}ms = ${formatSpeed(result.bytesPerSec)}"
+            } else {
+                "测速 $source：失败（${error ?: "无数据"}）"
+            },
+        )
+        return result
     }
 
     private fun fetchGitHub(
@@ -178,15 +360,23 @@ object UpdateManager {
             if (tag.isNotBlank()) "$GITEE_WEB/releases/tag/$tag" else "$GITEE_WEB/releases"
         }
 
-        // Gitee 的 APK 通常作为附件上传，不在 assets（assets 里多是源码 zip/tar.gz）
+        // Gitee 的 APK 通常作为附件上传，不在 assets（assets 里多是源码 zip/tar.gz）；
+        // assets 里偶尔有 APK 但缺 size，这时也去附件接口补一次信息。
         var asset = findApkAsset(json.optJSONArray("assets"))
-        if (asset == null && releaseId > 0L) {
-            val attachBody = httpGetText(
-                "$GITEE_RELEASE_API/$releaseId/attach_files?per_page=100",
-                accept = "application/json",
-                userAgent = "AutoSlide/$currentVersionName",
-            )
-            asset = findApkAsset(JSONArray(attachBody))
+        if (releaseId > 0L && (asset == null || asset.size <= 0L)) {
+            val attachBody = runCatching {
+                httpGetText(
+                    "$GITEE_RELEASE_API/$releaseId/attach_files?per_page=100",
+                    accept = "application/json",
+                    userAgent = "AutoSlide/$currentVersionName",
+                )
+            }.getOrNull()
+            if (attachBody != null) {
+                val attachAsset = runCatching {
+                    findApkAsset(JSONArray(attachBody))
+                }.getOrNull()
+                if (attachAsset != null) asset = attachAsset
+            }
         }
         if (asset == null) throw UpdateException("Release 中没有找到 APK 安装包")
 
@@ -255,15 +445,19 @@ object UpdateManager {
         return fallback
     }
 
-    private fun normalizeDownloadUrl(url: String): String =
-        if (url.startsWith("http://") || url.startsWith("https://")) url
-        else if (url.startsWith("/")) "https://gitee.com$url"
-        else url
+    private fun normalizeDownloadUrl(url: String): String = when {
+        url.startsWith("http://") || url.startsWith("https://") -> url
+        url.startsWith("/") -> "https://gitee.com$url"
+        else -> url
+    }
 
     private fun isNewerRelease(a: ReleaseInfo, b: ReleaseInfo): Boolean {
         if (a.versionCode > 0 || b.versionCode > 0) return a.versionCode > b.versionCode
         return compareVersionNames(a.versionName, b.versionName) > 0
     }
+
+    private fun sameReleaseVersion(a: ReleaseInfo, b: ReleaseInfo): Boolean =
+        !isNewerRelease(a, b) && !isNewerRelease(b, a)
 
     private fun httpGetText(url: String, accept: String, userAgent: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
@@ -281,18 +475,20 @@ object UpdateManager {
         }
     }
 
-    /** 下载队列入队；返回 DownloadManager 的任务 ID。 */
-    fun enqueueDownload(ctx: Context, info: ReleaseInfo): Long {
-        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        // 清理上一次未完成的同版本下载，避免重复堆积
-        val oldId = Prefs.pendingUpdateId(ctx)
-        if (oldId >= 0) runCatching { dm.remove(oldId) }
+    private fun apkFileNameFromUrl(url: String): String =
+        url.substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('/')
+            .ifBlank { "AutoSlide-update.apk" }
 
-        val fileName = info.apkName.ifBlank {
-            info.apkUrl.substringAfterLast('/').ifBlank { "AutoSlide-v${info.versionName}.apk" }
-        }
-        val req = DownloadManager.Request(Uri.parse(info.apkUrl)).apply {
-            setTitle(ctx.getString(R.string.check_update_found_title, info.versionName))
+    private fun buildDownloadRequest(
+        ctx: Context,
+        url: String,
+        fileName: String,
+        versionName: String,
+    ): DownloadManager.Request {
+        val req = DownloadManager.Request(Uri.parse(url)).apply {
+            setTitle(ctx.getString(R.string.check_update_found_title, versionName.ifBlank { "新版本" }))
             setDescription(ctx.getString(R.string.check_update_downloading))
             setMimeType("application/vnd.android.package-archive")
             setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
@@ -300,9 +496,64 @@ object UpdateManager {
             setAllowedOverMetered(true)
             setAllowedOverRoaming(true)
         }
+        return req
+    }
+
+    /** 下载队列入队；返回 DownloadManager 的任务 ID，并记录备用下载源。 */
+    fun enqueueDownload(ctx: Context, info: ReleaseInfo): Long {
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        // 清理上一次未完成的同版本下载，避免重复堆积
+        val oldId = Prefs.pendingUpdateId(ctx)
+        if (oldId >= 0) runCatching { dm.remove(oldId) }
+        Prefs.clearPendingUpdateFallback(ctx)
+
+        val fileName = info.apkName.ifBlank {
+            if (info.apkUrl.substringBefore('?').endsWith(".apk", ignoreCase = true)) {
+                apkFileNameFromUrl(info.apkUrl)
+            } else {
+                "AutoSlide-v${info.versionName}.apk"
+            }
+        }
+        val req = buildDownloadRequest(ctx, info.apkUrl, fileName, info.versionName)
         val id = dm.enqueue(req)
         Prefs.setPendingUpdateId(ctx, id)
+        Prefs.setPendingUpdateFallback(
+            ctx,
+            url = info.fallbackApkUrl.orEmpty(),
+            source = info.fallbackSource.orEmpty(),
+            name = info.fallbackApkName.orEmpty(),
+            versionName = info.fallbackVersionName.orEmpty(),
+        )
+        Prefs.setPreferredUpdateSource(ctx, info.source)
         return id
+    }
+
+    /**
+     * 主下载源失败时切换备用源重新入队；返回新任务 ID 与源名称。
+     * 没有备用源或入队异常时返回 null，由调用方清理待处理状态并提示失败。
+     */
+    fun retryWithFallback(ctx: Context): RetryResult? {
+        val url = Prefs.pendingUpdateFallbackUrl(ctx)
+        if (url.isBlank()) return null
+        val source = Prefs.pendingUpdateFallbackSource(ctx).ifBlank { "备用源" }
+        val name = Prefs.pendingUpdateFallbackName(ctx).ifBlank { apkFileNameFromUrl(url) }
+        val versionName = Prefs.pendingUpdateFallbackVersionName(ctx)
+        Prefs.clearPendingUpdateFallback(ctx)
+
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return null
+        val oldId = Prefs.pendingUpdateId(ctx)
+        if (oldId >= 0) runCatching { dm.remove(oldId) }
+        return try {
+            val req = buildDownloadRequest(ctx, url, name, versionName)
+            val id = dm.enqueue(req)
+            Prefs.setPendingUpdateId(ctx, id)
+            Prefs.setPreferredUpdateSource(ctx, source)
+            Log.i(TAG, "主下载源失败，已切换到备用源 $source 重试，task=$id")
+            RetryResult(id, source)
+        } catch (t: Throwable) {
+            Log.w(TAG, "备用源下载入队失败", t)
+            null
+        }
     }
 
     data class DownloadProgress(
@@ -332,7 +583,7 @@ object UpdateManager {
     /** 查询下载状态：SUCCESS / FAILED / PENDING / RUNNING / PAUSED / 或 -1（未找到） */
     fun downloadStatus(ctx: Context, id: Long): Int = queryDownload(ctx, id)?.status ?: -1
 
-    /** 取消下载并清除待处理任务。 */
+    /** 取消下载并清除待处理任务与备用源信息。 */
     fun cancelDownload(ctx: Context, id: Long) {
         if (id >= 0) {
             runCatching {
@@ -365,7 +616,10 @@ object UpdateManager {
         return false
     }
 
-    fun clearPending(ctx: Context) = Prefs.setPendingUpdateId(ctx, -1L)
+    fun clearPending(ctx: Context) {
+        Prefs.setPendingUpdateId(ctx, -1L)
+        Prefs.clearPendingUpdateFallback(ctx)
+    }
 
     fun formatSize(bytes: Long): String = when {
         bytes >= 1024L * 1024L -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
@@ -373,6 +627,8 @@ object UpdateManager {
         bytes > 0 -> String.format("%d B", bytes)
         else -> "-"
     }
+
+    fun formatSpeed(bytesPerSec: Long): String = formatSize(bytesPerSec) + "/s"
 
     /** 点号分段按数字比较，例如 1.0.10 > 1.0.7 */
     internal fun compareVersionNames(a: String, b: String): Int {

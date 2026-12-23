@@ -149,8 +149,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 DownloadManager.STATUS_FAILED -> {
                     dismissUpdateProgress()
-                    UpdateManager.clearPending(this@MainActivity)
-                    toastShort(getString(R.string.check_update_download_failed))
+                    handleUpdateDownloadFailed()
                 }
             }
         }
@@ -834,7 +833,7 @@ class MainActivity : AppCompatActivity() {
         btn.text = getString(R.string.check_update_checking)
         lifecycleScope.launch {
             try {
-                val info = UpdateManager.checkLatestRelease(versionCode(), versionName())
+                val info = UpdateManager.checkLatestRelease(this@MainActivity, versionCode(), versionName())
                 if (info == null) {
                     if (manual) toastShort(getString(R.string.check_update_latest, versionName()))
                 } else {
@@ -867,6 +866,9 @@ class MainActivity : AppCompatActivity() {
                     append("\n")
                 }
                 append(getString(R.string.check_update_source, info.source))
+                info.speedText?.takeIf { it.isNotBlank() }?.let { speed ->
+                    append(getString(R.string.check_update_source_speed, speed))
+                }
             }.trim()
             textSize = 14f
             setPadding(dpInt(20f), dpInt(4f), dpInt(20f), dpInt(4f))
@@ -1036,8 +1038,7 @@ class MainActivity : AppCompatActivity() {
 
             DownloadManager.STATUS_FAILED -> {
                 dismissUpdateProgress()
-                UpdateManager.clearPending(this)
-                toastShort(getString(R.string.check_update_download_failed))
+                handleUpdateDownloadFailed()
             }
 
             else -> {
@@ -1065,6 +1066,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 主下载源失败：优先自动切到备用源重试；没有备用源或再次失败才提示下载失败 */
+    private fun handleUpdateDownloadFailed(notify: Boolean = true) {
+        val retry = try {
+            UpdateManager.retryWithFallback(this)
+        } catch (t: Throwable) {
+            android.util.Log.w("AutoSlideUpdate", "retryWithFallback failed", t)
+            null
+        }
+        if (retry != null) {
+            toastShort(getString(R.string.check_update_switch_source, retry.source))
+            showUpdateProgress(retry.id)
+        } else {
+            UpdateManager.clearPending(this)
+            if (notify) toastShort(getString(R.string.check_update_download_failed))
+        }
+    }
+
     private fun handlePendingDownload(quiet: Boolean) {
         val id = Prefs.pendingUpdateId(this)
         if (id < 0) return
@@ -1081,8 +1099,7 @@ class MainActivity : AppCompatActivity() {
         when (p.status) {
             DownloadManager.STATUS_SUCCESSFUL -> showInstallDialog(id)
             DownloadManager.STATUS_FAILED -> {
-                UpdateManager.clearPending(this)
-                if (!quiet) toastShort(getString(R.string.check_update_download_failed))
+                handleUpdateDownloadFailed(notify = !quiet)
             }
 
             else -> showUpdateProgress(id)
