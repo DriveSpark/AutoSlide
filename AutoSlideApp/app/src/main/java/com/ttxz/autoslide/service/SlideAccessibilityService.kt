@@ -262,6 +262,13 @@ class SlideAccessibilityService : AccessibilityService() {
     @Volatile
     private var screenOn = true
 
+    private fun isInteractiveNow(): Boolean = try {
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        pm.isInteractive
+    } catch (_: Throwable) {
+        true
+    }
+
     private var configJob: Job? = null
     private var eventJob: Job? = null
 
@@ -288,12 +295,34 @@ class SlideAccessibilityService : AccessibilityService() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     screenOn = false
-                    Log.i(TAG, "屏幕熄灭，停止滑动")
-                    stopSlide()
+                    // 息屏只是暂停，不再永久停掉：亮屏解锁后自动继续
+                    Log.i(TAG, "屏幕熄灭，暂停滑动（亮屏后自动恢复）")
+                    if (runStatus.value.running) {
+                        setRunStatus(
+                            RunStatus(
+                                running = true,
+                                adActive = false,
+                                text = "已暂停 · 屏幕已熄灭（亮屏自动恢复）",
+                                lastSignal = runStatus.value.lastSignal,
+                            ),
+                        )
+                    }
                 }
 
-                Intent.ACTION_SCREEN_ON -> screenOn = true
-                Intent.ACTION_USER_PRESENT -> screenOn = true
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenOn = true
+                    if (runStatus.value.running && runStatus.value.text.contains("屏幕已熄灭")) {
+                        val mode = Prefs.pauseMode(this@SlideAccessibilityService)
+                        setRunStatus(
+                            RunStatus(
+                                running = true,
+                                adActive = false,
+                                text = if (mode == PauseMode.AD_END) "运行中 · 等待广告" else "运行中",
+                                lastSignal = runStatus.value.lastSignal,
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
@@ -311,6 +340,7 @@ class SlideAccessibilityService : AccessibilityService() {
         panel = FloatingPanel(this)
 
         applyServiceInfo()
+        screenOn = isInteractiveNow()
         registerScreenReceiver()
 
         // 配置热重载：任何一处改了设置，滑动循环立刻按新参数走
@@ -325,12 +355,19 @@ class SlideAccessibilityService : AccessibilityService() {
         if (Prefs.statusNotification(this)) StatusService.start(this)
         if (Prefs.floatingDesired(this)) showPanel()
 
+        // 系统杀掉/重绑定无障碍服务后自动恢复：只有用户主动停止或暂停才不恢复
+        if (Prefs.runDesired(this) && !Prefs.automationPaused(this) && screenOn && !shuttingDown) {
+            Log.i(TAG, "检测到上次处于运行中，自动恢复滑动")
+            startSlide(announce = false)
+        }
+
         Log.i(TAG, "无障碍服务已连接（gen=$runGeneration）")
     }
 
     override fun onDestroy() {
         Log.i(TAG, "无障碍服务已销毁")
-        stopSlide()
+        // 保留 runDesired：系统重连后自动恢复；用户主动停止已经在 stopSlide() 里清零
+        stopSlide(preserveDesired = true)
         macros.release()
         panel.hide()
         scope.cancel()
@@ -382,6 +419,7 @@ class SlideAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
         if (Prefs.automationPaused(this)) return
+        if (!screenOn) return
 
         val pkg = e.packageName?.toString()
         val cls = e.className?.toString()
@@ -1098,10 +1136,11 @@ class SlideAccessibilityService : AccessibilityService() {
     // ------------------------------------------------------------------ 滑动
 
     /** 开始按当前配置持续滑动 */
-    fun startSlide(direction: SwipeDirection? = null) {
+    fun startSlide(direction: SwipeDirection? = null, announce: Boolean = true) {
         val dir = direction ?: Prefs.direction(this)
         val mode = Prefs.pauseMode(this)
-        if (mode == PauseMode.AD_END) {
+        Prefs.setRunDesired(this, true)
+        if (announce && mode == PauseMode.AD_END) {
             // 明确提示：该模式没有广告时不会滑动，避免误以为没生效
             runCatching {
                 android.widget.Toast.makeText(
@@ -1145,11 +1184,12 @@ class SlideAccessibilityService : AccessibilityService() {
         if (::panel.isInitialized) panel.refresh()
     }
 
-    fun stopSlide() {
+    fun stopSlide(preserveDesired: Boolean = false) {
         runGeneration++
         slideJob?.cancel()
         slideJob = null
-        Log.i(TAG, "停止滑动")
+        if (!preserveDesired) Prefs.setRunDesired(this, false)
+        Log.i(TAG, "停止滑动（preserveDesired=$preserveDesired）")
         setRunStatus(RunStatus(running = false, adActive = false, text = "已停止"))
         if (::panel.isInitialized) panel.refresh()
     }
@@ -1199,6 +1239,7 @@ class SlideAccessibilityService : AccessibilityService() {
             // 或目标窗口不响应），停手并提示，别一直空滑。"广告后"有自己的有限次补滑逻辑。
             if (mode != PauseMode.AD_END && checkSwipeStall()) {
                 stopText = "已停止 · 连续 $SWIPE_STALL_LIMIT 次滑动页面无变化（可能没滑到目标窗口）"
+                Prefs.setRunDesired(this, false)
                 Log.i(TAG, "连续 $SWIPE_STALL_LIMIT 次滑动后页面仍无变化，判定滑不过去，停止滑动")
                 break
             }

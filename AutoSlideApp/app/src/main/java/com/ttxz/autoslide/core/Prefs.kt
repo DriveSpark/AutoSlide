@@ -69,6 +69,10 @@ object Prefs {
     /** 已加入下载队列的更新任务 ID，-1 表示没有进行中的下载 */
     const val K_PENDING_UPDATE_ID = "pendingUpdateId"
 
+    // ---- 运行意愿（无障碍服务被系统重启/重连后自动恢复滑动）----
+    /** 用户最后一次是「开始」（true）还是「停止」（false）；仅用户主动停止/暂停/兜底停手才清零 */
+    const val K_RUN_DESIRED = "runDesired"
+
     // ---- 统计 ----
     const val K_STATS_SWIPES = "stats_total_swipes"
     const val K_STATS_KEYWORDS = "stats_keyword_matches"
@@ -232,6 +236,13 @@ object Prefs {
 
     fun setPendingUpdateId(ctx: Context, id: Long) {
         sp(ctx).edit().putLong(K_PENDING_UPDATE_ID, id).apply()
+    }
+
+    /** 无障碍服务重连 / 进程重建后是否应自动恢复滑动（不触发配置热重载） */
+    fun runDesired(ctx: Context): Boolean = sp(ctx).getBoolean(K_RUN_DESIRED, false)
+
+    fun setRunDesired(ctx: Context, desired: Boolean) {
+        sp(ctx).edit().putBoolean(K_RUN_DESIRED, desired).apply()
     }
 
     fun statsSwipes(ctx: Context): Int = sp(ctx).getInt(K_STATS_SWIPES, 0)
