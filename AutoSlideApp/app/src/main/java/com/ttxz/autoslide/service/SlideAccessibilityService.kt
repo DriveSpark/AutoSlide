@@ -165,12 +165,6 @@ class SlideAccessibilityService : AccessibilityService() {
         /** 由 [SAFE_MIN_GESTURE_MS] 反推出的有效速度上限（仅用于界面/日志说明） */
         const val SAFE_SPEED_CAP = 70
 
-        /** 开启「仅在选中的应用内生效」后，当前目标应用不在名单里时显示的状态 */
-        const val APP_FILTER_STATUS = "运行中 · 当前应用不在生效列表，不操作"
-
-        /** 应用范围拦截状态的前缀，用于判断当前是否处于拦截提示中 */
-        private const val APP_FILTER_PREFIX = "运行中 · 当前应用"
-
         /**
          * 关键词模式滑完后，在**手势时长之外**再等页面稳定这么久才允许下一次截图。
          * 这是「关键词模式也滑两个」的根因：冷却默认只有 1s，而手势本身要 1.36s，
@@ -963,11 +957,10 @@ class SlideAccessibilityService : AccessibilityService() {
             if (!isForegroundAllowed()) {
                 firstSeenAt = 0L
                 hintSince = 0L
-                setRunStatus(RunStatus(running = true, adActive = false, text = filterBlockedText()))
+                // 不在生效应用内只暂停操作，不改变通知栏状态（避免系统界面/切换应用时刷屏）
                 delay(AD_CHECK_INTERVAL_MS)
                 continue
             }
-            clearFilterBlockedStatus("运行中 · 等待广告")
             // 先探测当前状态：上一滑的校验要依赖"提示是否还在"
             // （校验时会绕过 OCR 限流做一次新鲜探测，保证判断准）
             val verifying = adEpisodeSwiped && adEpisodePageChanged == 0
@@ -1250,11 +1243,9 @@ class SlideAccessibilityService : AccessibilityService() {
             }
             // 「仅在选中的应用内生效」：当前目标应用（含小窗播放的应用）不在名单里就什么都不做
             if (!isForegroundAllowed()) {
-                setRunStatus(RunStatus(running = true, adActive = false, text = filterBlockedText()))
                 delay(AD_CHECK_INTERVAL_MS)
                 continue
             }
-            clearFilterBlockedStatus(if (Prefs.pauseMode(this) == PauseMode.AD_END) "运行中 · 等待广告" else "运行中")
 
             val mode = Prefs.pauseMode(this)
             // 周期性滑动模式（不含「广告后」）：滑了半天页面纹丝不动 → 判定滑不过去（比如小窗没找到、
@@ -1402,11 +1393,9 @@ class SlideAccessibilityService : AccessibilityService() {
             if (!isForegroundAllowed()) {
                 lastKeywordScreen = ""
                 sameScreenTriggers = 0
-                setRunStatus(RunStatus(running = true, adActive = false, text = filterBlockedText()))
                 delay(AD_CHECK_INTERVAL_MS)
                 continue
             }
-            clearFilterBlockedStatus("运行中")
             val interval = Prefs.keywordIntervalMs(this)
             val since = nowMs() - lastCheckAt
             if (since < interval) {
@@ -1601,31 +1590,6 @@ class SlideAccessibilityService : AccessibilityService() {
             }
         }
         return ok
-    }
-
-    /** 拦截状态带上识别到的包名，方便确认到底是哪个应用没被选中（以及是否窗口识别偏了） */
-    private fun filterBlockedText(): String {
-        val pkg = currentTargetWindow().pkg ?: currentTopPackage()
-        return if (pkg.isNullOrBlank()) {
-            APP_FILTER_STATUS
-        } else {
-            "运行中 · 当前应用($pkg)不在生效列表，不操作"
-        }
-    }
-
-    /** 切回白名单应用后，把之前残留的「不在生效列表」提示恢复为正常状态文案 */
-    private fun clearFilterBlockedStatus(activeText: String) {
-        val st = runStatus.value
-        if (st.running && st.text.startsWith(APP_FILTER_PREFIX)) {
-            setRunStatus(
-                RunStatus(
-                    running = true,
-                    adActive = false,
-                    text = activeText,
-                    lastSignal = st.lastSignal,
-                ),
-            )
-        }
     }
 
     /** 在窗口框与根节点框之间选出合理的目标区域：两者都有效时取交集（小窗场景交集就是内容区） */
