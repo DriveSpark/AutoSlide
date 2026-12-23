@@ -864,7 +864,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (info.apkSize > 0) {
                     append(getString(R.string.check_update_size, UpdateManager.formatSize(info.apkSize)))
+                    append("\n")
                 }
+                append(getString(R.string.check_update_source, info.source))
             }.trim()
             textSize = 14f
             setPadding(dpInt(20f), dpInt(4f), dpInt(20f), dpInt(4f))

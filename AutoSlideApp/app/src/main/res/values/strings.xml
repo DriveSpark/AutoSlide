@@ -274,4 +274,5 @@
     <string name="check_update_need_permission_message">系统需要你允许「自动滑屏助手」安装未知来源应用，授权后会自动继续。</string>
     <string name="check_update_go_settings">去开启</string>
     <string name="check_update_settings_unavailable">无法打开系统设置，请在系统设置中手动允许本应用安装未知应用</string>
+    <string name="check_update_source">下载源：%1$s</string>
 </resources>

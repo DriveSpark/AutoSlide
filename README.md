@@ -9,7 +9,8 @@ AutoSlide/
 ├── LICENSE                         授权协议（个人非商业免费，商用需授权）
 ├── docs/
 │   ├── 02-实现说明.md              自研实现说明（结构、算法、构建、验证）
-│   └── 03-版本记录.md              版本冻结与真机验证记录
+│   ├── 03-版本记录.md              版本冻结与真机验证记录
+│   └── 04-Gitee发布说明.md         Gitee 同步、Release 附件上传与双源更新说明
 ├── dist/                           归档产物（本地构建生成，**不入库**）
 │                                     命名：AutoSlide-v<版本名>-b<版本号>-<类型>.apk
 └── AutoSlideApp/                   Android 工程（Kotlin + Gradle）
@@ -145,6 +146,6 @@ adb shell dumpsys meminfo com.ttxz.autoslide   # 退出后该包名不存在
 ## 说明
 
 - 全部识别与自动化都在本机完成，不上传任何屏幕内容。
-- 「检查更新」会读取 GitHub Releases 的公开接口（`https://api.github.com/repos/DriveSpark/AutoSlide/releases/latest`）获取新版本信息并下载 APK；启动后每 24 小时最多自动检查一次，也可在「我的」页手动检查。
+- 「检查更新」会并发读取 GitHub Releases 与 Gitee Releases 的公开接口，自动选择可用/更快且版本更新的源下载 APK：两边都可用时版本号高者优先，版本相同选响应更快的源（国内通常 Gitee，海外通常 GitHub）；一边不可用时自动使用另一边。启动后每 24 小时最多自动检查一次，也可在「我的」页手动检查。Gitee 仓库配置与发版步骤见 `docs/04-Gitee发布说明.md`。
 - 无账号、授权码或后台联网服务功能。
 - 自动化操作可能违反目标应用的用户协议；使用前请阅读 [LICENSE](LICENSE)（个人非商业用途免费，商业使用需取得作者授权）。
