@@ -158,9 +158,11 @@ class FloatingPanel(private val service: SlideAccessibilityService) {
 
         val st = SlideAccessibilityService.runStatus.value
         val running = st.running
+        val stopText = st.text.takeIf { it.isNotBlank() && it != "已停止" }
         tvPanelState?.text = when {
             paused -> service.getString(R.string.automation_paused)
             running -> st.text
+            stopText != null -> stopText
             else -> service.getString(R.string.run_state_stopped)
         }
         btnRunToggle?.text = service.getString(
@@ -230,7 +232,7 @@ class FloatingPanel(private val service: SlideAccessibilityService) {
         }
         v.findViewById<View>(R.id.btn_run_toggle).setOnClickListener {
             if (SlideAccessibilityService.runStatus.value.running) {
-                service.stopSlide()
+                service.stopSlide(reason = "手动停止")
                 service.toastShort(service.getString(R.string.run_stopped))
             } else {
                 if (Prefs.automationPaused(service)) Prefs.setAutomationPaused(service, false)
@@ -250,7 +252,7 @@ class FloatingPanel(private val service: SlideAccessibilityService) {
                 val now = nowMs()
                 if (now - lastBallTapAt < 320L) {
                     lastBallTapAt = 0L
-                    service.stopSlide()
+                    service.stopSlide(reason = "连点悬浮球停止", toast = true)
                 } else {
                     lastBallTapAt = now
                 }

@@ -72,7 +72,7 @@ class StatusService : Service() {
             ACTION_PAUSE_TOGGLE -> {
                 val paused = !Prefs.automationPaused(this)
                 Prefs.setAutomationPaused(this, paused)
-                if (paused) SlideAccessibilityService.instance?.stopSlide()
+                if (paused) SlideAccessibilityService.instance?.stopSlide(reason = "已暂停所有自动功能")
                 SlideAccessibilityService.instance?.refreshPanel()
             }
 
@@ -123,10 +123,12 @@ class StatusService : Service() {
         val a11yOn = SlideAccessibilityService.instance != null
         val run = SlideAccessibilityService.runStatus.value
 
+        val hasStopReason = run.text.isNotBlank() && run.text != "已停止"
         val status = when {
-            !a11yOn -> getString(R.string.status_a11y_disabled)
             paused -> getString(R.string.automation_paused)
+            !a11yOn -> if (!run.running && hasStopReason) run.text else getString(R.string.status_a11y_disabled)
             run.running -> run.text
+            hasStopReason -> run.text
             else -> getString(R.string.status_idle_stopped)
         }
 

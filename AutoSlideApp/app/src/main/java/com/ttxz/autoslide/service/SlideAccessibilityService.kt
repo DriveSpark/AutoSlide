@@ -367,7 +367,7 @@ class SlideAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         Log.i(TAG, "无障碍服务已销毁")
         // 保留 runDesired：系统重连后自动恢复；用户主动停止已经在 stopSlide() 里清零
-        stopSlide(preserveDesired = true)
+        stopSlide(reason = "无障碍服务被系统关闭（重连后自动恢复）", preserveDesired = true)
         macros.release()
         panel.hide()
         scope.cancel()
@@ -1184,13 +1184,30 @@ class SlideAccessibilityService : AccessibilityService() {
         if (::panel.isInitialized) panel.refresh()
     }
 
-    fun stopSlide(preserveDesired: Boolean = false) {
+    /**
+     * 停止滑动。
+     * @param reason 停止原因，会显示在通知栏 / 主界面 / 悬浮面板，并打日志；
+     *               为空时保持旧文案「已停止」。
+     * @param preserveDesired 是否保留「上次处于运行中」标记（仅服务销毁重连场景为 true）。
+     * @param toast 是否同时 Toast 提示停止原因。
+     */
+    fun stopSlide(
+        reason: String = "",
+        preserveDesired: Boolean = false,
+        toast: Boolean = false,
+    ) {
         runGeneration++
         slideJob?.cancel()
         slideJob = null
         if (!preserveDesired) Prefs.setRunDesired(this, false)
-        Log.i(TAG, "停止滑动（preserveDesired=$preserveDesired）")
-        setRunStatus(RunStatus(running = false, adActive = false, text = "已停止"))
+        val text = if (reason.isBlank()) "已停止" else "已停止 · $reason"
+        Log.i(TAG, "停止滑动：$text（preserveDesired=$preserveDesired）")
+        setRunStatus(RunStatus(running = false, adActive = false, text = text))
+        if (toast && reason.isNotBlank()) {
+            runCatching {
+                android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
         if (::panel.isInitialized) panel.refresh()
     }
 
@@ -1208,7 +1225,7 @@ class SlideAccessibilityService : AccessibilityService() {
         if (shuttingDown) return
         shuttingDown = true
         Log.i(TAG, "收到退出指令：停滑动 / 关悬浮窗 / 关闭无障碍服务")
-        runCatching { stopSlide() }
+        runCatching { stopSlide(reason = "退出应用") }
         runCatching { if (::macros.isInitialized) { macros.stopPlay(); macros.release() } }
         runCatching { if (::panel.isInitialized) panel.hide() }
         runCatching { disableSelf() }
@@ -1315,6 +1332,15 @@ class SlideAccessibilityService : AccessibilityService() {
         Log.i(TAG, "滑动循环退出 gen=$gen (当前 gen=$runGeneration)")
         if (runGeneration == gen) {
             setRunStatus(RunStatus(running = false, adActive = false, text = stopText ?: "已停止"))
+            if (stopText != null) {
+                runCatching {
+                    android.widget.Toast.makeText(
+                        this@SlideAccessibilityService,
+                        stopText,
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
             if (::panel.isInitialized) panel.refresh()
         }
     }
@@ -1883,7 +1909,7 @@ class SlideAccessibilityService : AccessibilityService() {
     fun togglePause(): Boolean {
         val paused = !Prefs.automationPaused(this)
         Prefs.setAutomationPaused(this, paused)
-        if (paused) stopSlide()
+        if (paused) stopSlide(reason = "已暂停所有自动功能")
         return paused
     }
 

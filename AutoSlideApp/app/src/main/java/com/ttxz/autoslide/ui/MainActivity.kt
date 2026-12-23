@@ -315,7 +315,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             if (SlideAccessibilityService.runStatus.value.running) {
-                svc.stopSlide()
+                svc.stopSlide(reason = "手动停止")
                 toastShort(getString(R.string.run_stopped))
             } else {
                 if (Prefs.automationPaused(this)) Prefs.setAutomationPaused(this, false)
@@ -337,10 +337,12 @@ class MainActivity : AppCompatActivity() {
         val paused = Prefs.automationPaused(this)
         val running = status.running && svcOn
 
+        val stopText = status.text.takeIf { it.isNotBlank() && it != "已停止" }
         tvRunState.text = when {
             !svcOn -> getString(R.string.status_a11y_disabled)
             paused -> getString(R.string.automation_paused)
             running -> status.text
+            stopText != null -> stopText
             else -> getString(R.string.run_state_stopped)
         }
         val color = when {

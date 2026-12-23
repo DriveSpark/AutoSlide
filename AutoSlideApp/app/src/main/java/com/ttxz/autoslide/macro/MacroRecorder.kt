@@ -72,7 +72,7 @@ class MacroRecorder(
             return
         }
         overlay = view
-        service.stopSlide()
+        service.stopSlide(reason = "开始录制宏")
     }
 
     /** 保存 / 取消 */

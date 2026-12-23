@@ -56,7 +56,7 @@ class MacroController(private val service: SlideAccessibilityService) {
         if (macro.steps.isEmpty()) return false
         // 回放和自动滑动是两套手势，同时在跑会互相抢注入通道：
         // 回放前先把自动滑动停掉（录制时本来就已经停了，这里补上回放这一侧）。
-        service.stopSlide()
+        service.stopSlide(reason = "开始回放宏")
         Prefs.setMacroLastLoop(service, loops)
         val p = MacroPlayer(service, macro, loops) { message ->
             player = null
