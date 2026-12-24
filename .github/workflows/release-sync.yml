@@ -129,31 +129,70 @@ jobs:
         shell: bash
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
-            echo "GitHub Release $TAG 已存在，APK 附件已更新"
-          else
-            gh release create "$TAG" "$APK" --title "AutoSlide $TAG" --generate-notes
+          API="https://api.github.com/repos/${{ github.repository }}"
+          AUTH="Authorization: Bearer $GH_TOKEN"
+          HDR_ACCEPT="Accept: application/vnd.github+json"
+          HDR_API="X-GitHub-Api-Version: 2022-11-28"
+          REL="$(mktemp)"
+          CODE="$(curl -sS -o "$REL" -w "%{http_code}" -H "$AUTH" -H "$HDR_ACCEPT" -H "$HDR_API" "$API/releases/tags/$TAG")"
+          if [ "$CODE" = "200" ]; then
+            echo "GitHub Release $TAG 已存在"
+          elif [ "$CODE" = "404" ]; then
+            PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"tag_name":sys.argv[1],"name":"AutoSlide "+sys.argv[1],"generate_release_notes":True}))' "$TAG")"
+            CODE="$(curl -sS -o "$REL" -w "%{http_code}" -X POST -H "$AUTH" -H "$HDR_ACCEPT" -H "$HDR_API" \
+              -H "Content-Type: application/json" -d "$PAYLOAD" "$API/releases")"
+            if [ "$CODE" != "201" ]; then
+              echo "::error::创建 GitHub Release 失败 HTTP $CODE: $(cat "$REL")"
+              exit 1
+            fi
             echo "已创建 GitHub Release $TAG"
+          else
+            echo "::error::查询 GitHub Release 失败 HTTP $CODE: $(cat "$REL")"
+            exit 1
           fi
+          ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$REL")"
+          if [ -z "$ID" ]; then
+            echo "::error::无法从 GitHub Release 响应中读取 id"
+            exit 1
+          fi
+          ASSET_NAME="$(basename "$APK")"
+          ASSETS="$(mktemp)"
+          curl -sS -H "$AUTH" -H "$HDR_ACCEPT" -H "$HDR_API" "$API/releases/$ID/assets" > "$ASSETS"
+          OLD_ID="$(python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); print(next((str(x["id"]) for x in a if x["name"]==sys.argv[2]), ""))' "$ASSETS" "$ASSET_NAME")"
+          if [ -n "$OLD_ID" ]; then
+            DEL="$(curl -sS -o /dev/null -w "%{http_code}" -X DELETE -H "$AUTH" -H "$HDR_ACCEPT" -H "$HDR_API" "$API/releases/assets/$OLD_ID")"
+            echo "删除旧同名附件 $ASSET_NAME: HTTP $DEL"
+          fi
+          UP="$(mktemp)"
+          UP_CODE="$(curl -sS -o "$UP" -w "%{http_code}" -X POST -H "$AUTH" -H "$HDR_ACCEPT" -H "$HDR_API" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary @"$APK" "https://uploads.github.com/repos/${{ github.repository }}/releases/$ID/assets?name=$ASSET_NAME")"
+          if [ "$UP_CODE" != "201" ]; then
+            echo "::error::上传 APK 到 GitHub Release 失败 HTTP $UP_CODE: $(cat "$UP")"
+            exit 1
+          fi
+          echo "GitHub Release $TAG 附件已更新: $ASSET_NAME"
 
       - name: Read release notes
         id: notes
         shell: bash
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NAME="$(gh release view "$TAG" --json name --jq '.name')"
-          BODY="$(gh release view "$TAG" --json body --jq '.body')"
-          {
-            echo "name<<RELEASE_EOF"
-            echo "$NAME"
-            echo "RELEASE_EOF"
-            echo "body<<RELEASE_EOF"
-            echo "$BODY"
-            echo "RELEASE_EOF"
-          } >> "$GITHUB_OUTPUT"
+          API="https://api.github.com/repos/${{ github.repository }}"
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$API/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          python3 - "$RUNNER_TEMP/release.json" "$GITHUB_OUTPUT" <<'PY'
+          import json, secrets, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          delim = "RELEASE_OUT_" + secrets.token_hex(6)
+          with open(sys.argv[2], "a", encoding="utf-8") as f:
+              f.write(f"name<<{delim}\n{d.get('name') or ''}\n{delim}\n")
+              f.write(f"body<<{delim}\n{d.get('body') or ''}\n{delim}\n")
+          PY
 
       - name: Sync Release & APK to Gitee
         if: env.GITEE_TOKEN != ''
