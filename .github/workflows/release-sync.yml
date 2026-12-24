@@ -16,9 +16,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '要发布的 tag，例如 v1.0.24'
+        description: '选择要发布的 tag（latest = 仓库中版本号最高的 tag）'
         required: true
-        type: string
+        type: choice
+        default: latest
+        options:
+          - latest
+          - v1.0.24
+          - v1.0.9
+          - v1.0.8
+          - v1.0.7
+          - v1.0.6
+          - v1.0.4
 
 permissions:
   contents: write
@@ -47,6 +56,10 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag }}"
+            if [ "$TAG" = "latest" ]; then
+              TAG="$(git ls-remote --tags --refs "https://github.com/${{ github.repository }}.git" \
+                | sed 's#.*refs/tags/##' | sort -V | tail -1)"
+            fi
           elif [ "${{ github.event_name }}" = "release" ]; then
             TAG="${{ github.event.release.tag_name }}"
           else

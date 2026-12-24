@@ -162,7 +162,7 @@ git tag -a v1.0.25 -m "v1.0.25-b125"
 git push origin main && git push origin v1.0.25
 ```
 
-之后无需手动操作；可在 GitHub Actions 页查看日志。补传历史版本：Actions → `Build, Release & Sync to Gitee` → Run workflow → 填入对应 tag。
+之后无需手动操作；可在 GitHub Actions 页查看日志。补传历史版本：Actions → `Build, Release & Sync to Gitee` → Run workflow → 在下拉框选 `latest`（自动取仓库版本号最高的 tag）或指定已有 tag；新增 tag 后选 `latest` 即可，无需修改工作流。
 
 ### 设计说明
 
