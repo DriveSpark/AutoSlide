@@ -139,17 +139,31 @@ class SlideAccessibilityService : AccessibilityService() {
          */
         const val AD_EPISODE_MAX_SWIPES = 3
 
-        /** 周期性滑动模式：连续多少次"滑后页面文字没变化"就判定滑不过去并停手 */
-        const val SWIPE_STALL_LIMIT = 3
+        /**
+         * 连续多少次「系统取消手势 / 手势派发失败」才暂停并提示用户重新定位窗口。
+         * 只使用系统返回的硬证据，不通过页面文字或无障碍事件去猜"滑动有没有生效"：
+         * 视频 App 的画面、进度条、弹幕、动画每时每刻都在变，任何基于内容变化的推断
+         * 都会在"误停"和"无限空滑"之间摇摆，代价（打断看剧）远大于收益。
+         */
+        const val HARD_SWIPE_FAIL_LIMIT = 5
 
-        /** 周期性滑动模式的效果采样最小间隔 */
-        const val SWIPE_STALL_INTERVAL_MS = 1800L
+        /**
+         * 手势时长之外再留这么久给系统回调（`onCancelled`），然后才判定本次手势有没有被取消。
+         */
+        const val GESTURE_CALLBACK_GRACE_MS = 200L
 
-        /** 判定"页面有变化"的文字指纹相似度阈值（< 该值算有变化，与广告指纹一致） */
-        const val SWIPE_STALL_SIMILARITY = 0.95
+        /**
+         * 关键词模式滑完后，在手势时长之外再等页面稳定这么久才允许下一次截图。
+         * 防止下一次 OCR 截到过渡中间态、关键词还在屏上 → 同一画面重复计数再滑一次。
+         */
+        const val KEYWORD_POST_SWIPE_SETTLE_MS = 600L
 
-        /** 小窗 / 分屏窗口至少占屏幕这么大才作为滑动目标（过滤掉不可见的微型窗口） */
-        private const val MIN_TARGET_FRACTION = 0.18f
+        /**
+         * 小窗 / 分屏 / 画中画窗口至少占屏幕这么大才作为滑动目标。
+         * 16:9 的 PiP 在全面屏手机上高度可能只有屏高 8%~10%，阈值过高会把它整个过滤掉，
+         * 结果退回全屏坐标、怎么滑都落不到窗口里；0.08 既能排除 1px 浮层，也能容纳矮小窗。
+         */
+        private const val MIN_TARGET_FRACTION = 0.08f
 
         /**
          * 「识别到之后才滑一次」的两种模式（AD_END / KEYWORD）共用的手势**最短**时长。
@@ -164,13 +178,6 @@ class SlideAccessibilityService : AccessibilityService() {
 
         /** 由 [SAFE_MIN_GESTURE_MS] 反推出的有效速度上限（仅用于界面/日志说明） */
         const val SAFE_SPEED_CAP = 70
-
-        /**
-         * 关键词模式滑完后，在**手势时长之外**再等页面稳定这么久才允许下一次截图。
-         * 这是「关键词模式也滑两个」的根因：冷却默认只有 1s，而手势本身要 1.36s，
-         * 下一次 OCR 截到的是过渡中间态、关键词还在屏上 → 同一画面计数 +1 → 又滑一次。
-         */
-        const val KEYWORD_POST_SWIPE_SETTLE_MS = 500L
 
         /**
          * “强”广告词：出现在屏幕任何位置都判定为广告。
@@ -211,11 +218,14 @@ class SlideAccessibilityService : AccessibilityService() {
         val PUSH_DIALOG_TEXTS = listOf("推送通知", "推送提醒")
         val PUSH_IGNORE_TEXTS = listOf("忽略", "取消")
 
-        /** 抖音 / 快手的"自动连播 / 自动上滑"入口 */
+        /** 短视频 / 短剧类应用的"自动连播 / 自动上滑"入口 */
         private val AUTOPLAY_LABELS = mapOf(
             "com.ss.android.ugc.aweme" to listOf("自动连播", "自动播放"),
+            "com.ss.android.ugc.aweme.lite" to listOf("自动连播", "自动播放"), // 抖音极速版
             "com.smile.gifmaker" to listOf("自动上滑", "自动连播"),
             "com.kuaishou.nebula" to listOf("自动上滑", "自动连播"),
+            "com.phoenix.read" to listOf("自动连播", "自动播放"), // 红果免费短剧
+            "com.ss.android.ugc.ixigua" to listOf("自动连播", "自动播放下一集"), // 西瓜视频
         )
 
         /** 不在这些包名里做自动点击（避免点到自己 / 系统界面） */
@@ -415,11 +425,11 @@ class SlideAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
-        if (Prefs.automationPaused(this)) return
-        if (!screenOn) return
-
         val pkg = e.packageName?.toString()
         val cls = e.className?.toString()
+
+        if (Prefs.automationPaused(this)) return
+        if (!screenOn) return
 
         // 切到抖音 / 快手时，尝试打开"自动连播 / 自动上滑"
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -463,11 +473,13 @@ class SlideAccessibilityService : AccessibilityService() {
         if (!isForegroundAllowed()) return
         if (!autoTapChecking.compareAndSet(false, true)) return
         try {
+            // 节点树 / OCR 兜底都限定在当前目标窗口内：小窗播放时不点到身后桌面或另一个应用
+            val target = currentSwipeBounds()
             dismissPushDialog()
-            if (Prefs.autoTapEnabled(this) && tryTree()) return
+            if (Prefs.autoTapEnabled(this) && tryTree(target)) return
             delay(500)
-            if (tryTree()) return
-            tryOcrFallback()
+            if (tryTree(target)) return
+            tryOcrFallback(target)
         } catch (c: CancellationException) {
             // 事件去抖/停止滑动时的正常取消，不当作异常
             throw c
@@ -478,12 +490,12 @@ class SlideAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun tryTree(): Boolean {
-        val result = skips.scanAllWindows(requireVisible = true)
+    private fun tryTree(target: Rect): Boolean {
+        val result = skips.scanAllWindows(requireVisible = true, within = target)
         val node = result.node ?: return false
         if (nowMs() - lastSkipTapAt < 600L) return false
         val ok = skips.click(node)
-        Log.i(TAG, "节点树命中跳过按钮 kind=${result.matchKind} 点击=$ok")
+        Log.i(TAG, "节点树命中跳过按钮 kind=${result.matchKind} 点击=$ok 目标=$target")
         if (ok) {
             lastSkipTapAt = nowMs()
             Prefs.addStats(this, skips = 1)
@@ -492,18 +504,19 @@ class SlideAccessibilityService : AccessibilityService() {
         return ok
     }
 
-    private suspend fun tryOcrFallback() {
+    private suspend fun tryOcrFallback(target: Rect) {
         if (nowMs() - lastOcrAt < OCR_MIN_INTERVAL_MS) return
         lastOcrAt = nowMs()
         val snap = ocr.snapshot(maxAgeMs = 0L) ?: return
         val keywords = Prefs.skipKeywords(this)
-        val hits = snap.hits(keywords)
+        val sx = screenWidthPx.toFloat() / snap.width.coerceAtLeast(1f)
+        val sy = screenHeightPx.toFloat() / snap.height.coerceAtLeast(1f)
+        val self = if (::panel.isInitialized) panel.frameInScreen() else null
+        val hits = snap.hitsOnScreen(keywords, sx, sy, within = target, exclude = self)
         if (hits.isEmpty()) return
         if (nowMs() - lastSkipTapAt < SKIP_TAP_COOLDOWN_MS) return
-        val p = hits.first()
-        val x = p.first * screenWidthPx
-        val y = p.second * screenHeightPx
-        Log.i(TAG, "OCR 兜底命中跳过关键词，点击 $x,$y")
+        val (x, y) = hits.first()
+        Log.i(TAG, "OCR 兜底命中跳过关键词，点击 $x,$y（目标窗口=$target）")
         if (skips.tap(x, y)) {
             lastSkipTapAt = nowMs()
             Prefs.addStats(this, skips = 1)
@@ -755,36 +768,33 @@ class SlideAccessibilityService : AccessibilityService() {
     @Volatile
     private var adSwipeFromHint = false
 
-    // ---- 滑动是否生效的兜底校验（小窗 / 滑不到目标窗口时，别一直空滑） ----
-
-    /** 成功派发的滑动序号（每派发一次 +1） */
-    @Volatile
-    private var swipeSerial = 0L
-
-    /** 最近一次派发滑动的时间 / 手势时长 */
-    @Volatile
-    private var lastDispatchAt = 0L
-
-    @Volatile
-    private var lastDispatchDurationMs = 0L
-
-    /** 上一次采样时的页面文字指纹与对应滑动序号 */
-    @Volatile
-    private var stallFp = ""
-
-    @Volatile
-    private var stallFpSerial = 0L
-
-    /** 连续多少次采样"页面文字几乎没变" */
-    @Volatile
-    private var stallNoChange = 0
-
-    @Volatile
-    private var lastStallSampleAt = 0L
+    // ---- 滑动硬失败兜底（只认系统证据：手势取消 / 派发失败） ----
 
     /** 上一次打日志的滑动目标区域，用于区域变化时打一条日志 */
     @Volatile
     private var lastLoggedTarget: Rect? = null
+
+    /** 连续多少次「系统取消手势 / 派发失败」 */
+    @Volatile
+    private var consecutiveHardFailures = 0
+
+    /** 每次成功派发的手势序号；取消回调只在序号仍属于当前手势时才记账 */
+    private var gestureSeq = 0L
+
+    @Volatile
+    private var cancelledGestureSeq = -1L
+
+    /**
+     * 一次滑动派发的结果：durationMs=0 表示没有派发成功；seq 用于匹配系统取消回调。
+     * blocked=true 表示「被应用白名单主动拦下」，不是系统手势失败，不计入硬失败计数。
+     */
+    private data class SlideOutcome(
+        val durationMs: Long,
+        val seq: Long = -1L,
+        val blocked: Boolean = false,
+    )
+
+    private fun gestureCancelled(seq: Long): Boolean = seq > 0 && cancelledGestureSeq == seq
 
     private fun hintOf(signal: String?): String? = when {
         signal == null -> null
@@ -800,16 +810,19 @@ class SlideAccessibilityService : AccessibilityService() {
      * 「广告后」模式用它来判断"滑了一下之后页面到底有没有换"：
      * 换了 → 这一滑生效；没换 → 手势被吞/回弹，才允许补滑。
      */
-    private fun pageFingerprint(): String {
+    private fun pageFingerprintItems(): List<String> {
         // 只取目标窗口内的文字：小窗模式下身后桌面的文字不能混进来，否则页面变了也看不出来
         val target = currentSwipeBounds()
-        val sb = StringBuilder(256)
+        val out = ArrayList<String>(32)
         for (item in skips.visibleTextItems(limit = 200, within = target)) {
-            if (isSelfUiText(item.text)) continue
-            sb.append(item.text).append('|')
+            val t = item.text.trim()
+            if (t.isEmpty() || isSelfUiText(t)) continue
+            out.add(t)
         }
-        return sb.toString()
+        return out
     }
+
+    private fun pageFingerprint(): String = pageFingerprintItems().joinToString("|")
 
     /** 本段广告证据安静够久了 → 认为已进入"下一段广告"的可能状态 */
     private fun expireAdEpisode(now: Long) {
@@ -1158,14 +1171,9 @@ class SlideAccessibilityService : AccessibilityService() {
         adSwipeFromHint = false
         lastAdSwipeAt = 0L
         adEvidenceAt = 0L
-        // 滑不动兜底校验也归零
-        swipeSerial = 0L
-        lastDispatchAt = 0L
-        lastDispatchDurationMs = 0L
-        stallFp = ""
-        stallFpSerial = 0L
-        stallNoChange = 0
-        lastStallSampleAt = 0L
+        // 硬失败计数归零：新一轮开始重新统计
+        consecutiveHardFailures = 0
+        cancelledGestureSeq = -1L
         slideJob?.cancel()
         slideJob = scope.launch {
             Log.i(TAG, "开始滑动 gen=$gen dir=${dir.id} mode=$mode")
@@ -1231,32 +1239,25 @@ class SlideAccessibilityService : AccessibilityService() {
 
     private suspend fun runSlideLoop(gen: Int, initialDirection: SwipeDirection) {
         var direction = initialDirection
-        var stopText: String? = null
         while (scope.isActive && runGeneration == gen) {
             if (Prefs.automationPaused(this)) {
+                consecutiveHardFailures = 0
                 delay(500)
                 continue
             }
             if (!screenOn) {
+                consecutiveHardFailures = 0
                 delay(500)
                 continue
             }
             // 「仅在选中的应用内生效」：当前目标应用（含小窗播放的应用）不在名单里就什么都不做
             if (!isForegroundAllowed()) {
+                consecutiveHardFailures = 0
                 delay(AD_CHECK_INTERVAL_MS)
                 continue
             }
 
             val mode = Prefs.pauseMode(this)
-            // 周期性滑动模式（不含「广告后」）：滑了半天页面纹丝不动 → 判定滑不过去（比如小窗没找到、
-            // 或目标窗口不响应），停手并提示，别一直空滑。"广告后"有自己的有限次补滑逻辑。
-            if (mode != PauseMode.AD_END && checkSwipeStall()) {
-                stopText = "已停止 · 连续 $SWIPE_STALL_LIMIT 次滑动页面无变化（可能没滑到目标窗口）"
-                Prefs.setRunDesired(this, false)
-                Log.i(TAG, "连续 $SWIPE_STALL_LIMIT 次滑动后页面仍无变化，判定滑不过去，停止滑动")
-                break
-            }
-
             when (mode) {
                 PauseMode.KEYWORD -> {
                     // 关键词模式：先识别，命中才滑
@@ -1264,37 +1265,50 @@ class SlideAccessibilityService : AccessibilityService() {
                     val hit = awaitKeyword(gen)
                     if (!hit) break
                     direction = direction2
-                    val gestureMs = dispatchSlide(direction, gen, SAFE_MIN_GESTURE_MS)
-                    if (gestureMs == 0L) {
+                    val out = dispatchSlide(direction, gen, SAFE_MIN_GESTURE_MS)
+                    if (out.blocked) {
+                        delay(600)
+                        continue
+                    }
+                    if (out.durationMs == 0L) {
+                        if (noteHardSwipeFailure("关键词模式派发失败")) {
+                            pauseOnHardSwipeFailure("关键词模式")
+                            break
+                        }
                         delay(600)
                         continue
                     }
                     // 冷却必须覆盖"手势走完 + 页面稳定"：否则下一次截图落在过渡中间态，
                     // 关键词还在屏上，同一画面计数 +1 → 再滑一次（关键词模式的"滑两个"）
-                    val wait = maxOf(
-                        Prefs.keywordCooldownMs(this),
-                        gestureMs + KEYWORD_POST_SWIPE_SETTLE_MS,
-                    )
-                    delay(wait)
+                    val settle = out.durationMs + KEYWORD_POST_SWIPE_SETTLE_MS
+                    delay(settle)
+                    // 必须在取消判定之后再清零：否则每轮派发成功就把上一轮的取消计数抹掉，
+                    // 连续取消永远停在 1，达不到上限，仍会一直空滑。
+                    if (gestureCancelled(out.seq)) {
+                        if (noteHardSwipeFailure("关键词模式系统取消手势")) {
+                            pauseOnHardSwipeFailure("关键词模式")
+                            break
+                        }
+                    } else {
+                        clearHardSwipeFailures()
+                    }
+                    val rest = Prefs.keywordCooldownMs(this) - settle
+                    if (rest > 0) delay(rest)
                 }
 
-                PauseMode.NONE -> {
-                    direction = Prefs.direction(this)
-                    dispatchSlide(direction, gen)
-                    delay(NO_PAUSE_GAP_MS)
-                }
-
-                PauseMode.FIXED -> {
-                    direction = Prefs.direction(this)
-                    dispatchSlide(direction, gen)
-                    delay(Prefs.pauseTime(this) * 1000L)
-                }
-
+                PauseMode.NONE,
+                PauseMode.FIXED,
                 PauseMode.RANDOM -> {
                     direction = Prefs.direction(this)
-                    dispatchSlide(direction, gen)
-                    val pause = randomBetween(Prefs.minPause(this), Prefs.maxPause(this))
-                    delay(pause * 1000L)
+                    val pauseMs = when (mode) {
+                        PauseMode.FIXED -> Prefs.pauseTime(this) * 1000L
+                        PauseMode.RANDOM -> randomBetween(Prefs.minPause(this), Prefs.maxPause(this)) * 1000L
+                        else -> NO_PAUSE_GAP_MS
+                    }
+                    if (periodicSwipeCycle(direction, gen, pauseMs)) {
+                        pauseOnHardSwipeFailure(modeLabel(mode))
+                        break
+                    }
                 }
 
                 PauseMode.AD_END -> {
@@ -1306,14 +1320,14 @@ class SlideAccessibilityService : AccessibilityService() {
                     beginAdEpisodeSwipe()
                     // 由「上滑继续看短剧」提示触发时，带上提示位置，采用贴底起手策略
                     val hintAnchor = if (adSwipeFromHint) lastHintPoint else null
-                    val gestureMs = dispatchSlide(
+                    val out = dispatchSlide(
                         direction,
                         gen,
                         SAFE_MIN_GESTURE_MS,
                         hintPoint = hintAnchor,
                         attempt = adEpisodeSwipes,
                     )
-                    if (gestureMs == 0L) {
+                    if (out.durationMs == 0L) {
                         // 手势没派发出去（被占用 / 已换轮次）：回滚，否则本段会被当成"已滑过"而卡住
                         rollbackAdEpisodeSwipe()
                         delay(600)
@@ -1321,61 +1335,135 @@ class SlideAccessibilityService : AccessibilityService() {
                     }
                     // 手势本身要 gestureMs 才结束，结束后页面还要切换/渲染：
                     // 必须等够了再开始下一轮探测，否则读到的是过渡中间态，容易连滑两次
-                    delay(gestureMs + AD_POST_SWIPE_SETTLE_MS)
+                    delay(out.durationMs + AD_POST_SWIPE_SETTLE_MS)
+                    if (gestureCancelled(out.seq)) {
+                        if (noteHardSwipeFailure("广告后滑动被系统取消")) {
+                            pauseOnHardSwipeFailure("广告后模式")
+                            break
+                        }
+                        Log.w(TAG, "广告后滑动被系统取消，回滚本段状态以允许重试")
+                        rollbackAdEpisodeSwipe()
+                        delay(600)
+                        continue
+                    }
+                    clearHardSwipeFailures()
                 }
             }
         }
         Log.i(TAG, "滑动循环退出 gen=$gen (当前 gen=$runGeneration)")
         if (runGeneration == gen) {
-            setRunStatus(RunStatus(running = false, adActive = false, text = stopText ?: "已停止"))
-            if (stopText != null) {
-                runCatching {
-                    android.widget.Toast.makeText(
-                        this@SlideAccessibilityService,
-                        stopText,
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                }
-            }
             if (::panel.isInitialized) panel.refresh()
         }
     }
 
+    private fun modeLabel(mode: PauseMode): String = when (mode) {
+        PauseMode.KEYWORD -> "关键词模式"
+        PauseMode.NONE -> "不定时模式"
+        PauseMode.FIXED -> "固定间隔模式"
+        PauseMode.RANDOM -> "随机间隔模式"
+        PauseMode.AD_END -> "广告后模式"
+    }
+
     /**
-     * 周期性滑动模式的兜底校验：滑动之后页面文字长时间几乎没变化，说明这一滑可能根本没落到
-     * 目标上（比如小窗没被识别出来、滑在了窗口外面）。连续 [SWIPE_STALL_LIMIT] 次采样都没变化
-     * 就返回 true，让调用方停止滑动——宁可停手让用户手动处理，也不无限空滑。
-     * 页面没有可读文字（指纹为空）时无法判断，直接放行，避免误停。
+     * 连续硬失败达到上限：只停止滑动循环并提示用户重新定位窗口。
+     * 不设置 [Prefs.automationPaused]（那是「暂停所有自动功能」的全局开关），
+     * 避免把自动跳过广告、自动连播等与滑动无关的通道一起关掉。
      */
-    private fun checkSwipeStall(): Boolean {
-        if (swipeSerial == 0L) return false
-        // 距离上次采样之后没派发过新滑动：不用比
-        if (swipeSerial == stallFpSerial) return false
-        val now = nowMs()
-        if (now - lastStallSampleAt < SWIPE_STALL_INTERVAL_MS) return false
-        lastStallSampleAt = now
-        val cur = pageFingerprint()
-        if (cur.isEmpty()) {
-            stallFp = ""
+    private fun pauseOnHardSwipeFailure(modeName: String) {
+        val reason = "连续 $HARD_SWIPE_FAIL_LIMIT 次手势被取消或派发失败（$modeName），可点悬浮窗 ◎ 重新定位后继续"
+        Log.w(TAG, reason)
+        stopSlide(reason = reason, toast = true)
+    }
+
+    /**
+     * 悬浮窗「◎ 重新定位窗口」入口：重新锁定当前目标窗口、清掉失败计数并恢复滑动。
+     * 小窗被拖动、窗口消失后重新出现、或系统无障碍通道短暂异常后，用这个手动重来一次。
+     * 若用户处于全局暂停，只重新定位、不启动滑动循环（也不会污染 runDesired / runStatus）。
+     */
+    fun relocateTarget() {
+        consecutiveHardFailures = 0
+        cancelledGestureSeq = -1L
+        val win = currentTargetWindow()
+        lastLoggedTarget = Rect(win.bounds)
+        logSwipeTargetIfChanged(win.bounds)
+        val wasPaused = Prefs.automationPaused(this)
+        if (wasPaused) {
+            setRunStatus(
+                RunStatus(
+                    running = false,
+                    adActive = false,
+                    text = "已暂停",
+                    lastSignal = runStatus.value.lastSignal,
+                ),
+            )
+        } else {
+            startSlide(announce = false)
+        }
+        val small = win.bounds.width() < screenWidthPx * 0.9f ||
+            win.bounds.height() < screenHeightPx * 0.9f
+        val where = if (small) "到窗口 ${win.bounds}" else ""
+        val msg = if (wasPaused) {
+            "已重新定位$where（当前处于全局暂停，点 ▶ 解除暂停后再点开始滑动）"
+        } else {
+            "已重新定位$where 并恢复滑动"
+        }
+        Log.i(TAG, msg)
+        runCatching {
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+        }
+        if (::panel.isInitialized) panel.refresh()
+    }
+
+    /** 一次硬失败（派发失败 / 系统取消手势）计数；达到 [HARD_SWIPE_FAIL_LIMIT] 返回 true */
+    private fun noteHardSwipeFailure(reason: String): Boolean {
+        consecutiveHardFailures++
+        Log.w(TAG, "滑动硬失败：$reason（连续第 $consecutiveHardFailures/$HARD_SWIPE_FAIL_LIMIT 次，目标=$lastLoggedTarget）")
+        return consecutiveHardFailures >= HARD_SWIPE_FAIL_LIMIT
+    }
+
+    private fun clearHardSwipeFailures() {
+        if (consecutiveHardFailures > 0) {
+            Log.i(TAG, "滑动已正常派发，清零硬失败计数")
+            consecutiveHardFailures = 0
+        }
+    }
+
+    /**
+     * 周期性模式的一次完整滑动周期：派发 → 等手势走完 + 回调余量 → 看系统有没有取消手势
+     * → 再补等用户配置的剩余间隔。
+     * 返回 true 表示连续 [HARD_SWIPE_FAIL_LIMIT] 次硬失败，应暂停并提示用户重新定位窗口。
+     *
+     * 不做「页面文字有没有变 / 应用有没有发事件」这类内容推断：视频画面、进度条、弹幕、
+     * 动画持续变化，都无法可靠区分「翻页成功」与「手势落空」，只会误停或漏停。
+     */
+    private suspend fun periodicSwipeCycle(
+        direction: SwipeDirection,
+        gen: Int,
+        pauseMs: Long,
+    ): Boolean {
+        val out = dispatchSlide(direction, gen)
+        if (out.blocked) {
+            delay(600)
             return false
         }
-        if (stallFp.isEmpty()) {
-            // 第一次只记基准
-            stallFp = cur
-            stallFpSerial = swipeSerial
+        if (out.durationMs == 0L) {
+            if (noteHardSwipeFailure("手势派发失败")) return true
+            delay(120)
             return false
         }
-        val changed = textSimilarity(stallFp, cur) < SWIPE_STALL_SIMILARITY
-        stallFp = cur
-        stallFpSerial = swipeSerial
-        if (changed) {
-            if (stallNoChange > 0) Log.i(TAG, "滑动后页面已变化，清零无变化计数")
-            stallNoChange = 0
-            return false
+        // 回调余量只给 GESTURE_CALLBACK_GRACE_MS，不等完整段用户间隔：
+        // 固定 30s 间隔时也要在手势结束后立刻判定，不能拖 30s。
+        val settle = out.durationMs + GESTURE_CALLBACK_GRACE_MS
+        delay(settle)
+        if (gestureCancelled(out.seq)) {
+            if (noteHardSwipeFailure("系统取消手势")) return true
+        } else {
+            // 只有系统确认本次手势未被取消，才清零连续失败计数
+            clearHardSwipeFailures()
         }
-        stallNoChange++
-        Log.i(TAG, "滑动后页面文字几乎没变（连续第 $stallNoChange 次，目标=$lastLoggedTarget）")
-        return stallNoChange >= SWIPE_STALL_LIMIT
+        val rest = pauseMs - settle
+        if (rest > 0) delay(rest)
+        return false
     }
 
     /**
@@ -1445,9 +1533,10 @@ class SlideAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 派发一次滑动，返回手势实际时长（0 = 派发失败）。
-     * 调用方需要这个时长：手势在 duration 毫秒内一直是"进行中"，
-     * 这段时间里探测到的页面状态都是中间态，不能据此再滑一次。
+     * 派发一次滑动，返回 [SlideOutcome]（durationMs=0 表示派发失败）。
+     * 调用方需要时长：手势在 duration 毫秒内一直是"进行中"，
+     * 这段时间里探测到的页面状态都是中间态，不能据此再滑一次；
+     * 还需要 seq：等手势结束后查看系统有没有通过 [Gestures.dispatch] 的回调取消它。
      *
      * @param hintPoint 「上滑继续看短剧」提示中心点（屏幕坐标）；非空时 AD_END 用贴底起手策略
      * @param attempt 本段广告的第几次尝试（1 起），用来切换起手位置做容错
@@ -1458,12 +1547,12 @@ class SlideAccessibilityService : AccessibilityService() {
         minDurationMs: Long = 0L,
         hintPoint: Pair<Float, Float>? = null,
         attempt: Int = 1,
-    ): Long {
-        if (runGeneration != gen) return 0L
+    ): SlideOutcome {
+        if (runGeneration != gen) return SlideOutcome(0L)
         // 最后一道门禁：任何滑动派发前都再确认一次，避免窗口切换瞬间把滑动派发到未选应用
         if (!isForegroundAllowed()) {
             Log.i(TAG, "当前应用不在生效列表，取消本次滑动派发")
-            return 0L
+            return SlideOutcome(0L, blocked = true)
         }
         val speed = Prefs.speed(this)
         var duration = Gestures.durationForSpeed(speed)
@@ -1475,20 +1564,26 @@ class SlideAccessibilityService : AccessibilityService() {
         }
         // 全屏时目标就是整块屏幕；小米小窗 / 分屏 / 画中画时取应用窗口自己的 bounds，
         // 滑动位置和距离都按这个区域自适应，避免滑在窗口外面没反应
-        val target = currentSwipeBounds()
+        val targetWin = currentTargetWindow()
+        val target = targetWin.bounds
         logSwipeTargetIfChanged(target)
         val points = buildSlidePoints(direction, target, hintPoint, attempt)
         val gesture = Gestures.buildGesture(points, duration)
-        val ok = Gestures.dispatch(this, gesture)
+        val seq = ++gestureSeq
+        cancelledGestureSeq = -1L
+        val ok = Gestures.dispatch(this, gesture) {
+            // 只有仍属于当前手势时才记账，避免上一次迟到的取消回调污染这一次
+            if (seq == gestureSeq) {
+                cancelledGestureSeq = seq
+                Log.w(TAG, "系统取消手势 seq=$seq（目标=$lastLoggedTarget）")
+            }
+        }
         if (!ok) {
             Log.w(TAG, "滑动派发失败 direction=${direction.id}")
-            return 0L
+            return SlideOutcome(0L)
         }
-        swipeSerial++
-        lastDispatchAt = nowMs()
-        lastDispatchDurationMs = duration
         Prefs.addStats(this, swipes = 1, distance = swipeDistanceCm(target))
-        return duration
+        return SlideOutcome(duration, seq)
     }
 
     private data class TargetWindow(val bounds: Rect, val pkg: String?)

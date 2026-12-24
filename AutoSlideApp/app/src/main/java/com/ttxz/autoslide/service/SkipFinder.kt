@@ -191,8 +191,12 @@ class SkipFinder(private val service: AccessibilityService) {
         val centerYPx: Float = 0f,
     )
 
-    /** 扫描活动窗口 + 其它交互窗口 */
-    fun scanAllWindows(requireVisible: Boolean): SkipScanResult {
+    /**
+     * 扫描活动窗口 + 其它交互窗口。
+     * @param within 非空时只接受中心点落在该矩形（屏幕坐标，通常是目标播放窗口）内的命中；
+     *               小窗 / 分屏时避免点到身后桌面或另一个应用的「跳过」按钮。
+     */
+    fun scanAllWindows(requireVisible: Boolean, within: Rect? = null): SkipScanResult {
         val roots = collectRoots()
 
         var invisibleCandidates = 0
@@ -200,7 +204,7 @@ class SkipFinder(private val service: AccessibilityService) {
         var visited = 0
 
         for (root in roots) {
-            val result = scanNode(root, requireVisible, SCAN_LIMIT - visited)
+            val result = scanNode(root, requireVisible, SCAN_LIMIT - visited, within)
             visited += result.first
             if (result.second != null) {
                 return SkipScanResult(result.second, result.third, invisibleCandidates + result.fourth, invisibleKind ?: result.fifth)
@@ -217,6 +221,7 @@ class SkipFinder(private val service: AccessibilityService) {
         root: AccessibilityNodeInfo,
         requireVisible: Boolean,
         limit: Int,
+        within: Rect? = null,
     ): Quint {
         if (limit <= 0) return Quint(0, null, null, 0, null)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -230,17 +235,25 @@ class SkipFinder(private val service: AccessibilityService) {
             visited++
             val kind = matchKind(node)
             if (kind != null) {
-                val visible = try {
+                val visible = !requireVisible || try {
                     node.isVisibleToUser
                 } catch (t: Throwable) {
                     false
                 }
-                if (!requireVisible || visible) {
+                val inTarget = if (within == null) {
+                    true
+                } else {
+                    val r = node.bounds()
+                    r.width() > 0 && r.height() > 0 && within.contains(r.centerX(), r.centerY())
+                }
+                if (visible && inTarget) {
                     Log.i(TAG, "命中跳过按钮 kind=$kind id=${node.viewIdResourceName} text=${node.nodeText()}")
                     return Quint(visited, node, kind, invisible, invisibleKind)
                 }
-                invisible++
-                invisibleKind = invisibleKind ?: kind
+                if (!visible) {
+                    invisible++
+                    invisibleKind = invisibleKind ?: kind
+                }
             }
             val count = node.childCount
             for (i in 0 until count) {

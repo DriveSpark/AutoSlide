@@ -64,7 +64,7 @@ data class OcrSnapshot(
         return (line.centerX / w).coerceIn(0f, 1f) to (line.centerY / h).coerceIn(0f, 1f)
     }
 
-    /** 命中关键词的所有行（用于"跳过"OCR 兜底） */
+    /** 命中关键词的所有行（归一化中心点，0~1） */
     fun hits(keywords: List<String>): List<Pair<Float, Float>> {
         val w = if (width < 1f) 1f else width
         val h = if (height < 1f) 1f else height
@@ -73,6 +73,36 @@ data class OcrSnapshot(
             if (t.isNotEmpty() && keywords.any { it.isNotBlank() && t.contains(normalize(it)) }) {
                 (line.centerX / w).coerceIn(0f, 1f) to (line.centerY / h).coerceIn(0f, 1f)
             } else null
+        }
+    }
+
+    /**
+     * 命中关键词的行在**屏幕坐标系**里的中心点，可限定在目标窗口内并排除自身悬浮窗。
+     * 小窗 / 分屏时若直接用全屏坐标点击，会点到身后桌面或其它应用的「跳过」字样。
+     */
+    fun hitsOnScreen(
+        keywords: List<String>,
+        scaleX: Float,
+        scaleY: Float,
+        within: Rect? = null,
+        exclude: Rect? = null,
+    ): List<Pair<Float, Float>> {
+        val w = if (width < 1f) 1f else width
+        val h = if (height < 1f) 1f else height
+        return lines.mapNotNull { line ->
+            val t = normalize(line.text)
+            if (t.isEmpty() || keywords.none { it.isNotBlank() && t.contains(normalize(it)) }) {
+                return@mapNotNull null
+            }
+            val x = line.centerX / w * scaleX
+            val y = line.centerY / h * scaleY
+            if (within != null && !within.contains(x.toInt(), y.toInt())) return@mapNotNull null
+            if (exclude != null && x >= exclude.left && x <= exclude.right &&
+                y >= exclude.top && y <= exclude.bottom
+            ) {
+                return@mapNotNull null
+            }
+            x to y
         }
     }
 

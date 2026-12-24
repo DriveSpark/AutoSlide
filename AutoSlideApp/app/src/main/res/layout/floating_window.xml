@@ -118,6 +118,12 @@
                 android:text="⚙" />
 
             <TextView
+                android:id="@+id/btn_relocate"
+                style="@style/FloatingButton"
+                android:contentDescription="@string/desc_relocate"
+                android:text="◎" />
+
+            <TextView
                 android:id="@+id/btn_record"
                 style="@style/FloatingButton"
                 android:contentDescription="@string/desc_record"

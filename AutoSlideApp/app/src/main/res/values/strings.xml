@@ -110,6 +110,7 @@
     <string name="desc_expand">展开</string>
     <string name="desc_pause_all">暂停所有自动功能</string>
     <string name="desc_resume_all">恢复所有自动功能</string>
+    <string name="desc_relocate">重新定位窗口并恢复滑动</string>
     <string name="desc_play">回放动作宏</string>
     <string name="desc_record">录制动作宏</string>
     <string name="automation_paused">已暂停所有自动功能</string>

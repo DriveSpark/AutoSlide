@@ -38,7 +38,7 @@ import kotlin.math.abs
  *  · 面板 4 个方向键 → 立刻按该方向开始滑动，并自动收成小球
  *  · 拖动手柄 / 小球 → 移动位置，松手自动吸边
  *  · 单击小球 → 展开面板；连点两下小球 → 停止滑动并展开面板
- *  · ❚❚ → 暂停/恢复所有自动功能；●/⟳ → 录制/回放；⚙ → 打开设置；✕ → 关闭悬浮球
+ *  · ❚❚ → 暂停/恢复所有自动功能；◎ → 重新定位窗口并恢复滑动；⚙ → 打开设置；✕ → 关闭悬浮球
  */
 class FloatingPanel(private val service: SlideAccessibilityService) {
 
@@ -47,6 +47,7 @@ class FloatingPanel(private val service: SlideAccessibilityService) {
     private var ball: TextView? = null
     private var title: TextView? = null
     private var btnPause: TextView? = null
+    private var btnRelocate: TextView? = null
     private var btnRecord: TextView? = null
     private var btnPlay: TextView? = null
     private var btnRunToggle: TextView? = null
@@ -80,6 +81,7 @@ class FloatingPanel(private val service: SlideAccessibilityService) {
         ball = v.findViewById(R.id.ball)
         title = v.findViewById(R.id.panel_title)
         btnPause = v.findViewById(R.id.btn_pause)
+        btnRelocate = v.findViewById(R.id.btn_relocate)
         btnRecord = v.findViewById(R.id.btn_record)
         btnPlay = v.findViewById(R.id.btn_play)
         btnRunToggle = v.findViewById(R.id.btn_run_toggle)
@@ -129,6 +131,7 @@ class FloatingPanel(private val service: SlideAccessibilityService) {
         btnRecord = null
         btnPlay = null
         btnRunToggle = null
+        btnRelocate = null
         tvPanelState = null
         params = null
     }
@@ -223,6 +226,8 @@ class FloatingPanel(private val service: SlideAccessibilityService) {
             )
             refresh()
         }
+        // relocateTarget() 内部已 Toast 定位结果并调用 panel.refresh()，这里不重复提示/刷新
+        btnRelocate?.setOnClickListener { service.relocateTarget() }
         v.findViewById<View>(R.id.btn_record).setOnClickListener { startRecordFlow() }
         v.findViewById<View>(R.id.btn_play).setOnClickListener { startPlayFlow() }
         if (!FeatureFlags.MACRO_UI) {

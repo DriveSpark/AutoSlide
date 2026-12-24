@@ -1,8 +1,11 @@
 package com.ttxz.autoslide.core
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityService.GestureResultCallback
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 
 /**
@@ -69,10 +72,38 @@ object Gestures {
         }
     }
 
-    fun dispatch(service: AccessibilityService, gesture: GestureDescription?): Boolean {
+    fun dispatch(service: AccessibilityService, gesture: GestureDescription?): Boolean =
+        dispatch(service, gesture, null)
+
+    /**
+     * 派发手势，并把系统的 [GestureResultCallback] 透出来。
+     *
+     * `onCompleted` 只表示系统把 Stroke 执行完了，并不代表目标应用消费了它；
+     * 真正可作为「手势没能送达」硬证据的是 `onCancelled`：系统主动取消/拒绝了这次手势
+     * （被更高优先级窗口打断、窗口消失、无障碍通道异常等）。
+     */
+    fun dispatch(
+        service: AccessibilityService,
+        gesture: GestureDescription?,
+        onCancelled: (() -> Unit)?,
+    ): Boolean {
         if (gesture == null) return false
+        val callback = if (onCancelled == null) null else object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) = Unit
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                try {
+                    onCancelled()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "手势取消回调异常: ${t.message}")
+                }
+            }
+        }
         return try {
-            service.dispatchGesture(gesture, null, null)
+            service.dispatchGesture(
+                gesture,
+                callback,
+                if (callback == null) null else Handler(Looper.getMainLooper()),
+            )
         } catch (t: Throwable) {
             Log.w(TAG, "dispatchGesture 失败: ${t.message}")
             false
