@@ -153,6 +153,15 @@ base64 -w0 AutoSlideApp/jks/TTXZ.jks
 
 3. **可选 Variables**：若 Gitee 仓库路径不是 `DriveSpark/AutoSlide`，在 Settings → Secrets and variables → Actions → Variables 中添加 `GITEE_REPO = 你的用户名/AutoSlide`，无需改代码。
 
+### 关于 GitHub 写权限（403 时）
+
+创建/上传 GitHub Release 需要写权限。如果 Settings → Actions → General → Workflow permissions 中
+「Read and write permissions」被组织策略禁用（呈不可选状态），用自定义令牌替代默认 `GITHUB_TOKEN`：
+
+1. GitHub 头像 → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token；
+2. Repository access 只选 `DriveSpark/AutoSlide`，Permissions → Repository permissions → **Contents: Read and write**；
+3. 把生成的 token 存为仓库 Secret `GH_RELEASE_TOKEN`。工作流优先使用它，未配置时退回 `GITHUB_TOKEN`。
+
 ### 以后发版（一条命令）
 
 ```bash

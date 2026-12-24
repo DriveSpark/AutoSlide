@@ -39,7 +39,7 @@ concurrency:
 env:
   GITEE_REPO: ${{ vars.GITEE_REPO || 'DriveSpark/AutoSlide' }}
   GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
   KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
   KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
   KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -129,7 +129,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           API="https://api.github.com/repos/${{ github.repository }}"
           AUTH="Authorization: Bearer $GH_TOKEN"
@@ -145,6 +145,9 @@ jobs:
               -H "Content-Type: application/json" -d "$PAYLOAD" "$API/releases")"
             if [ "$CODE" != "201" ]; then
               echo "::error::创建 GitHub Release 失败 HTTP $CODE: $(cat "$REL")"
+              if [ "$CODE" = "403" ]; then
+                echo "::error::GITHUB_TOKEN 无写权限：请在 Settings → Actions → General → Workflow permissions 勾选 Read and write permissions，或新建 fine-grained PAT（仅本仓库 Contents 读写）存为 Secret GH_RELEASE_TOKEN"
+              fi
               exit 1
             fi
             echo "已创建 GitHub Release $TAG"
@@ -180,7 +183,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ steps.tag.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           API="https://api.github.com/repos/${{ github.repository }}"
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
