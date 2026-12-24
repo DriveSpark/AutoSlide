@@ -2,6 +2,10 @@
 
 App 的「检查更新」现在同时支持 **GitHub Releases** 和 **Gitee Releases**，按网络情况自动选择。
 
+> **推荐：第 7 节的全自动方案。** Gitee 仓库镜像只同步 Git 对象（分支/tag/提交），不会同步 Release 和附件；
+> 配好第 7 节的 Secrets 后，以后只需推一个 `v*` tag，GitHub Release 与 Gitee Release + APK 会自动一起发布。
+> 第 3～5 节是手动补传方式，可用于一次性补历史版本或不使用 Actions 时。
+
 ## 1. 代码里配置 Gitee 仓库
 
 打开 `AutoSlideApp/app/src/main/java/com/ttxz/autoslide/core/UpdateManager.kt`：
@@ -108,3 +112,61 @@ curl.exe "https://gitee.com/api/v5/repos/你的Gitee用户名/AutoSlide/releases
 - Gitee 公开仓库创建 Release / 上传附件通常要求账号完成实名认证，且附件有单文件大小限制（当前 APK 约 56MB，正常可上传）。
 - 发布前务必确认两边 APK 的 `versionCode` / `versionName` 与 tag 一致；App 优先比较安装包文件名里的 `-b<versionCode>-release.apk`。
 - 如果以后 Gitee 仓库是私有的，匿名接口会返回 404/401，需要改成带 token 的方案；目前按公开仓库设计，不内置任何 token。
+
+## 7. 全自动发版与同步（推荐）
+
+`.github/workflows/release-sync.yml` + `.github/scripts/sync_gitee_release.py` 实现一次发版双端同步：
+
+```
+推送 v* tag / GitHub 发布 Release / 手动触发
+  → Actions 用 Secrets 恢复 TTXZ.jks，构建已签名 release APK
+  → 校验签名 CN=TTXZ
+  → 创建或更新 GitHub Release 并上传 APK
+  → 等待 Gitee 镜像同步该 tag（最长 15 分钟）
+  → 创建或复用同名 Gitee Release，上传同一个 APK 附件（同名同大小则跳过）
+```
+
+### 一次性配置（只需做一次）
+
+1. **Gitee 私人令牌**：Gitee → 头像 → 设置 → 安全设置 → 私人令牌，勾选 `projects`（建议只开必要的仓库权限，设置过期时间），复制保存。
+2. **GitHub Secrets**：GitHub 仓库 → Settings → Secrets and variables → Actions → New repository secret，添加：
+
+| Secret | 用途 |
+|---|---|
+| `GITEE_TOKEN` | 上一步的 Gitee 私人令牌 |
+| `KEYSTORE_BASE64` | `TTXZ.jks` 的 Base64 文本 |
+| `KEYSTORE_PASSWORD` | 签名库密码 |
+| `KEY_ALIAS` | 签名别名 `TTXZ` |
+| `KEY_PASSWORD` | 签名密钥密码 |
+
+其中 `KEYSTORE_BASE64` 在本地生成（不要把 jks 或明文密码提交到仓库）：
+
+```powershell
+# PowerShell（在项目根目录执行）
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("AutoSlideApp\jks\TTXZ.jks")) | Set-Clipboard
+```
+
+```bash
+# Git Bash / Linux / macOS
+base64 -w0 AutoSlideApp/jks/TTXZ.jks
+```
+
+3. **可选 Variables**：若 Gitee 仓库路径不是 `DriveSpark/AutoSlide`，在 Settings → Secrets and variables → Actions → Variables 中添加 `GITEE_REPO = 你的用户名/AutoSlide`，无需改代码。
+
+### 以后发版（一条命令）
+
+```bash
+# 改完版本号并打包验证后
+git add -A && git commit -m "release: v1.0.25"
+git tag -a v1.0.25 -m "v1.0.25-b125"
+git push origin main && git push origin v1.0.25
+```
+
+之后无需手动操作；可在 GitHub Actions 页查看日志。补传历史版本：Actions → `Build, Release & Sync to Gitee` → Run workflow → 填入对应 tag。
+
+### 设计说明
+
+- **只同步当前 tag 的正式包**，不批量补历史版本，避免撞上 Gitee 单仓库 1 GB 附件配额（APK 约 56 MB，单附件上限 100 MB）。
+- **幂等**：同名 Release 复用、同名同大小附件跳过，可安全重复运行；同步 tag 等待镜像刷新，避免 Release 指向不存在的 tag。
+- **签名保护**：未配置签名 Secrets 时工作流直接失败，不会发出未签名包；构建后还会用 `apksigner` 校验证书 DN 为 `CN=TTXZ`。
+- **解耦**：Gitee 镜像负责代码和 tag，Actions 负责 Release 元数据与 APK 附件，两边互不阻塞；`GITEE_TOKEN` 未配置时 GitHub Release 仍会照常发布，并打印跳过提示。

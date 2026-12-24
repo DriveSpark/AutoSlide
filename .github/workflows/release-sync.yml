@@ -1,0 +1,164 @@
+name: Build, Release & Sync to Gitee
+
+# 发版一次，自动完成：构建签名 APK → 创建/更新 GitHub Release → 同步 Gitee Release + APK 附件
+# 触发方式（任选其一）：
+#   1. 推送 v* 标签：  git tag v1.0.25 && git push origin v1.0.25
+#   2. GitHub 网页手动发布 Release
+#   3. Actions 页手动运行，并填入 tag（用于补传历史版本）
+# 前置 Secrets 见 docs/04-Gitee发布说明.md 第 7 节
+
+on:
+  push:
+    tags:
+      - 'v*'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag，例如 v1.0.24'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-sync
+  cancel-in-progress: false
+
+env:
+  GITEE_REPO: ${{ vars.GITEE_REPO || 'DriveSpark/AutoSlide' }}
+  GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+  KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+  KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+  KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::无法解析发布 tag"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Release target: $TAG"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore signing keystore
+        shell: bash
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::未配置签名密钥 Secrets（KEYSTORE_BASE64 等），为避免发出未签名包已中止。配置方法见 docs/04-Gitee发布说明.md 第 7 节。"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/TTXZ.jks"
+          cat > AutoSlideApp/keystore.properties <<EOF
+          storeFile=$RUNNER_TEMP/TTXZ.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Build signed release APK
+        shell: bash
+        run: |
+          cd AutoSlideApp
+          chmod +x ./gradlew
+          ./gradlew :app:releaseToDist --no-daemon
+          APK="$(find ../dist -maxdepth 1 -type f -name '*-release.apk' | sort | tail -1)"
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            echo "::error::未找到 release APK 产物"
+            exit 1
+          fi
+          APK="$(realpath "$APK")"
+          echo "apk=$APK" >> "$GITHUB_ENV"
+          echo "Built: $APK ($(stat -c%s "$APK") bytes)"
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_DIR" ]; then
+            BUILD_TOOLS="$(find "$SDK_DIR/build-tools" -maxdepth 1 -type d | sort -V | tail -1)"
+            if [ -x "$BUILD_TOOLS/apksigner" ]; then
+              "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | grep -q "CN=TTXZ" \
+                || { echo "::error::APK 签名不是 CN=TTXZ，已中止发布"; exit 1; }
+            fi
+          fi
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            echo "GitHub Release $TAG 已存在，APK 附件已更新"
+          else
+            gh release create "$TAG" "$APK" --title "AutoSlide $TAG" --generate-notes
+            echo "已创建 GitHub Release $TAG"
+          fi
+
+      - name: Read release notes
+        id: notes
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          NAME="$(gh release view "$TAG" --json name --jq '.name')"
+          BODY="$(gh release view "$TAG" --json body --jq '.body')"
+          {
+            echo "name<<RELEASE_EOF"
+            echo "$NAME"
+            echo "RELEASE_EOF"
+            echo "body<<RELEASE_EOF"
+            echo "$BODY"
+            echo "RELEASE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Sync Release & APK to Gitee
+        if: env.GITEE_TOKEN != ''
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_NAME: ${{ steps.notes.outputs.name }}
+          RELEASE_BODY: ${{ steps.notes.outputs.body }}
+        run: |
+          python3 .github/scripts/sync_gitee_release.py \
+            --repo "$GITEE_REPO" \
+            --tag "$TAG" \
+            --apk "$APK" \
+            --name "$RELEASE_NAME" \
+            --body "$RELEASE_BODY" \
+            --token "$GITEE_TOKEN"
+
+      - name: Skip Gitee sync notice
+        if: env.GITEE_TOKEN == ''
+        shell: bash
+        run: echo "::warning::未配置 GITEE_TOKEN，已跳过 Gitee Release 同步（GitHub Release 已发布）"
